@@ -1,0 +1,733 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from "firebase/firestore";
+import { User } from "firebase/auth";
+import { db, handleFirestoreError, OperationType } from "../firebase";
+import {
+  CbtReframe,
+  DailyUpdate,
+  EmotionLabel,
+  GameId,
+  JournalEntry,
+  MoodEntry,
+  ModuleId,
+  PsychologyModality,
+  ReminderSettings,
+  RewardEvent,
+  RewardEventType,
+  UserProfile,
+  VoiceSessionNote,
+} from "../types";
+import { analyzeSentiment } from "./sentimentAnalyzer";
+import { getMilestoneBonusPoints } from "./rewardsEngine";
+
+function tsToMillis(val: unknown): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof val === "number") return val;
+  return Date.now();
+}
+
+function sanitizeId(prefix: string): string {
+  const rand = Math.random().toString(36).replace(/[^a-z0-9]/g, "").slice(0, 8);
+  return `${prefix}-${Date.now()}-${rand}`;
+}
+
+export function getTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Ensures the parent /users/{userId} document exists before any subcollection writes
+ * (enforces Master Gate relational invariant).
+ */
+export async function ensureUserProfile(user: User): Promise<UserProfile> {
+  const path = `users/${user.uid}`;
+  const ref = doc(db, "users", user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data();
+      return {
+        userId: user.uid,
+        displayName: String(data.displayName || user.displayName || "Moodverse Member"),
+        email: String(data.email || user.email || ""),
+        photoURL: data.photoURL ? String(data.photoURL) : user.photoURL || "",
+        wellnessGoal: data.wellnessGoal ? String(data.wellnessGoal) : "",
+        preferredModality: (data.preferredModality as PsychologyModality) || "empathetic",
+        reminderEnabled: Boolean(data.reminderEnabled),
+        reminderTime: String(data.reminderTime || "20:00"),
+        reminderFrequency:
+          (data.reminderFrequency as "Daily" | "Weekdays" | "Twice Daily") || "Daily",
+        createdAt: tsToMillis(data.createdAt),
+        updatedAt: tsToMillis(data.updatedAt),
+      };
+    }
+
+    const displayName = (
+      user.displayName ||
+      user.email?.split("@")[0] ||
+      "Moodverse Member"
+    ).slice(0, 120);
+    const email = (user.email || "member@moodverse.local").slice(0, 254);
+    const photoURL = (user.photoURL || "").slice(0, 600);
+    let initialGoal = "Build calm daily habits and emotional clarity";
+    try {
+      const pending = localStorage.getItem(`moodverse_pending_goal_${user.uid}`);
+      if (pending?.trim()) {
+        initialGoal = pending.trim().slice(0, 200);
+        localStorage.removeItem(`moodverse_pending_goal_${user.uid}`);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+
+    await setDoc(ref, {
+      userId: user.uid,
+      displayName,
+      email,
+      photoURL,
+      wellnessGoal: initialGoal,
+      preferredModality: "empathetic",
+      reminderEnabled: false,
+      reminderTime: "20:00",
+      reminderFrequency: "Daily",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      userId: user.uid,
+      displayName,
+      email,
+      photoURL,
+      wellnessGoal: initialGoal,
+      preferredModality: "empathetic",
+      reminderEnabled: false,
+      reminderTime: "20:00",
+      reminderFrequency: "Daily",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateUserProfilePrefs(
+  userId: string,
+  updates: {
+    wellnessGoal?: string;
+    preferredModality?: PsychologyModality;
+    reminders?: ReminderSettings;
+  }
+): Promise<void> {
+  const path = `users/${userId}`;
+  const ref = doc(db, "users", userId);
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.wellnessGoal !== undefined) {
+    payload.wellnessGoal = updates.wellnessGoal.trim().slice(0, 200);
+  }
+  if (updates.preferredModality !== undefined) {
+    payload.preferredModality = updates.preferredModality;
+  }
+  if (updates.reminders) {
+    payload.reminderEnabled = Boolean(updates.reminders.enabled);
+    const validTime = /^[0-2][0-9]:[0-5][0-9]$/.test(updates.reminders.time)
+      ? updates.reminders.time
+      : "20:00";
+    payload.reminderTime = validTime;
+    payload.reminderFrequency = updates.reminders.frequency;
+  }
+
+  try {
+    await updateDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Daily Updates (single-field equality query + client sort avoids composite index requirement) ---
+export function subscribeDailyUpdates(
+  userId: string,
+  onData: (updates: DailyUpdate[]) => void,
+  onError?: (error: unknown) => void
+) {
+  const path = `users/${userId}/dailyUpdates`;
+  const q = query(
+    collection(db, "users", userId, "dailyUpdates"),
+    where("userId", "==", userId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: DailyUpdate[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            dateKey: String(data.dateKey || d.id),
+            mood: (data.mood as EmotionLabel) || "Calm",
+            energyLevel: Number(data.energyLevel ?? 3),
+            sleepHours: Number(data.sleepHours ?? 7),
+            hydrationCups: Number(data.hydrationCups ?? 4),
+            mindfulMinutes: Number(data.mindfulMinutes ?? 5),
+            habits: Array.isArray(data.habits)
+              ? data.habits.map(String).slice(0, 10)
+              : [],
+            intention: String(data.intention || ""),
+            reflection: String(data.reflection || ""),
+            updatedAt: tsToMillis(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export async function saveDailyUpdate(
+  userId: string,
+  update: Omit<DailyUpdate, "updatedAt">
+): Promise<void> {
+  const dateKey = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(update.dateKey)
+    ? update.dateKey
+    : getTodayDateKey();
+  const path = `users/${userId}/dailyUpdates/${dateKey}`;
+  const ref = doc(db, "users", userId, "dailyUpdates", dateKey);
+
+  const sanitizedHabits = update.habits
+    .map((h) => String(h).trim().slice(0, 64))
+    .filter(Boolean)
+    .slice(0, 10);
+
+  const baseFields = {
+    mood: update.mood,
+    energyLevel: Math.max(1, Math.min(5, Math.round(update.energyLevel))),
+    sleepHours: Math.max(0, Math.min(24, Number(update.sleepHours.toFixed(1)))),
+    hydrationCups: Math.max(0, Math.min(20, Math.round(update.hydrationCups))),
+    mindfulMinutes: Math.max(0, Math.min(600, Math.round(update.mindfulMinutes))),
+    habits: sanitizedHabits,
+    intention: update.intention.trim().slice(0, 300),
+    reflection: update.reflection.trim().slice(0, 1200),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, baseFields);
+    } else {
+      await setDoc(ref, {
+        userId,
+        dateKey,
+        ...baseFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Mood Entries ---
+export function subscribeMoodEntries(
+  userId: string,
+  onData: (entries: MoodEntry[]) => void,
+  onError?: (error: unknown) => void
+) {
+  const path = `users/${userId}/moodEntries`;
+  const q = query(
+    collection(db, "users", userId, "moodEntries"),
+    where("userId", "==", userId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: MoodEntry[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const note = String(data.note || "");
+          const selectedMood = (data.selectedMood as EmotionLabel) || "Calm";
+          const detectedEmotion =
+            (data.detectedEmotion as EmotionLabel) || selectedMood;
+          const recomputed = analyzeSentiment(note, selectedMood);
+          return {
+            id: d.id,
+            timestamp: tsToMillis(data.createdAt),
+            dateLabel: String(data.dateLabel || ""),
+            selectedMood,
+            detectedEmotion,
+            confidence: Number(data.confidence ?? 70),
+            note,
+            scores: recomputed.scores,
+            recommendedModule:
+              (data.recommendedModule as ModuleId) || "breathing",
+          };
+        })
+        .sort((a, b) => b.timestamp - a.timestamp);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export async function addMoodEntry(userId: string, entry: MoodEntry): Promise<void> {
+  const id = sanitizeId("mood");
+  const path = `users/${userId}/moodEntries/${id}`;
+  try {
+    await setDoc(doc(db, "users", userId, "moodEntries", id), {
+      userId,
+      dateLabel: entry.dateLabel.slice(0, 40) || "Today",
+      selectedMood: entry.selectedMood,
+      detectedEmotion: entry.detectedEmotion,
+      confidence: Math.max(0, Math.min(100, Math.round(entry.confidence))),
+      note: entry.note.slice(0, 1500),
+      recommendedModule: entry.recommendedModule.slice(0, 32),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function removeMoodEntry(userId: string, id: string): Promise<void> {
+  const path = `users/${userId}/moodEntries/${id}`;
+  try {
+    await deleteDoc(doc(db, "users", userId, "moodEntries", id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Journal Entries ---
+export function subscribeJournalEntries(
+  userId: string,
+  onData: (entries: JournalEntry[]) => void,
+  onError?: (error: unknown) => void
+) {
+  const path = `users/${userId}/journalEntries`;
+  const q = query(
+    collection(db, "users", userId, "journalEntries"),
+    where("userId", "==", userId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: JournalEntry[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            title: String(data.title || "Personal Reflection"),
+            content: String(data.content || ""),
+            gratitude: String(data.gratitude || ""),
+            emotion: (data.emotion as EmotionLabel) || "Calm",
+            confidence: Number(data.confidence ?? 70),
+            createdAt: tsToMillis(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export async function addJournalEntry(
+  userId: string,
+  entry: JournalEntry
+): Promise<void> {
+  const id = sanitizeId("journal");
+  const path = `users/${userId}/journalEntries/${id}`;
+  try {
+    await setDoc(doc(db, "users", userId, "journalEntries", id), {
+      userId,
+      title: (entry.title.trim() || "Personal Reflection").slice(0, 160),
+      content: entry.content.trim().slice(0, 5000),
+      gratitude: entry.gratitude.trim().slice(0, 600),
+      emotion: entry.emotion,
+      confidence: Math.max(0, Math.min(100, Math.round(entry.confidence))),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function removeJournalEntry(userId: string, id: string): Promise<void> {
+  const path = `users/${userId}/journalEntries/${id}`;
+  try {
+    await deleteDoc(doc(db, "users", userId, "journalEntries", id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- CBT Reframes ---
+export function subscribeCbtReframes(
+  userId: string,
+  onData: (items: CbtReframe[]) => void,
+  onError?: (error: unknown) => void
+) {
+  const path = `users/${userId}/cbtReframes`;
+  const q = query(
+    collection(db, "users", userId, "cbtReframes"),
+    where("userId", "==", userId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: CbtReframe[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            automaticThought: String(data.automaticThought || ""),
+            distortion: String(data.distortion || ""),
+            balancedThought: String(data.balancedThought || ""),
+            distressBefore: Number(data.distressBefore ?? 6),
+            distressAfter: Number(data.distressAfter ?? 3),
+            createdAt: tsToMillis(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export async function addCbtReframe(
+  userId: string,
+  item: Omit<CbtReframe, "id" | "createdAt">
+): Promise<void> {
+  const id = sanitizeId("cbt");
+  const path = `users/${userId}/cbtReframes/${id}`;
+  try {
+    await setDoc(doc(db, "users", userId, "cbtReframes", id), {
+      userId,
+      automaticThought: item.automaticThought.trim().slice(0, 1000),
+      distortion: (item.distortion.trim() || "Unhelpful Thought Pattern").slice(0, 80),
+      balancedThought: item.balancedThought.trim().slice(0, 1500),
+      distressBefore: Math.max(1, Math.min(10, Math.round(item.distressBefore))),
+      distressAfter: Math.max(1, Math.min(10, Math.round(item.distressAfter))),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function removeCbtReframe(userId: string, id: string): Promise<void> {
+  const path = `users/${userId}/cbtReframes/${id}`;
+  try {
+    await deleteDoc(doc(db, "users", userId, "cbtReframes", id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Saved Voice Sessions ---
+export function subscribeVoiceSessions(
+  userId: string,
+  onData: (items: VoiceSessionNote[]) => void,
+  onError?: (error: unknown) => void
+) {
+  const path = `users/${userId}/voiceSessions`;
+  const q = query(
+    collection(db, "users", userId, "voiceSessions"),
+    where("userId", "==", userId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: VoiceSessionNote[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            modality: (data.modality as PsychologyModality) || "empathetic",
+            voiceName: String(data.voiceName || "Zephyr"),
+            durationSec: Number(data.durationSec ?? 0),
+            transcriptSummary: String(data.transcriptSummary || ""),
+            createdAt: tsToMillis(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+export async function addVoiceSessionNote(
+  userId: string,
+  note: Omit<VoiceSessionNote, "id" | "createdAt">
+): Promise<void> {
+  const id = sanitizeId("voice");
+  const path = `users/${userId}/voiceSessions/${id}`;
+  try {
+    await setDoc(doc(db, "users", userId, "voiceSessions", id), {
+      userId,
+      modality: note.modality,
+      voiceName: note.voiceName.slice(0, 32),
+      durationSec: Math.max(0, Math.min(7200, Math.round(note.durationSec))),
+      transcriptSummary: note.transcriptSummary.trim().slice(0, 4000),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function removeVoiceSessionNote(
+  userId: string,
+  id: string
+): Promise<void> {
+  const path = `users/${userId}/voiceSessions/${id}`;
+  try {
+    await deleteDoc(doc(db, "users", userId, "voiceSessions", id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Daily Streak (+1), 10th-Day Milestone Bonuses, and Relief Game (+5) Rewards ---
+export function subscribeRewardEvents(
+  userId: string,
+  onData: (items: RewardEvent[]) => void,
+  onError?: (error: unknown) => void
+) {
+  const path = `users/${userId}/rewardEvents`;
+  const q = query(
+    collection(db, "users", userId, "rewardEvents"),
+    where("userId", "==", userId),
+    limit(250)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: RewardEvent[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            dateKey: String(data.dateKey || ""),
+            eventType: (data.eventType as RewardEventType) || "daily",
+            points: Number(data.points ?? 1),
+            streakDay: Number(data.streakDay ?? 1),
+            label: String(data.label || "Daily Streak Check-In"),
+            gameId: data.gameId ? (data.gameId as GameId) : undefined,
+            createdAt: tsToMillis(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped);
+      }
+    }
+  );
+}
+
+/**
+ * Records the user's daily +1 streak reward (idempotent by daily-YYYY-MM-DD)
+ * and atomically awards the extra 10th/20th/30th-day milestone bonus when due.
+ */
+export async function recordDailyStreakReward(
+  userId: string,
+  dateKey: string,
+  streakDay: number
+): Promise<{ dailyAwarded: boolean; milestoneBonus: number }> {
+  const safeDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dateKey)
+    ? dateKey
+    : getTodayDateKey();
+  const safeStreakDay = Math.max(1, Math.min(3650, Math.round(streakDay)));
+  const dailyId = `daily-${safeDate}`;
+  const dailyPath = `users/${userId}/rewardEvents/${dailyId}`;
+  const dailyRef = doc(db, "users", userId, "rewardEvents", dailyId);
+
+  try {
+    const existingDaily = await getDoc(dailyRef);
+    if (existingDaily.exists()) {
+      return { dailyAwarded: false, milestoneBonus: 0 };
+    }
+
+    const milestoneBonus = getMilestoneBonusPoints(safeStreakDay);
+    const batch = writeBatch(db);
+
+    batch.set(dailyRef, {
+      userId,
+      dateKey: safeDate,
+      eventType: "daily",
+      points: 1,
+      streakDay: safeStreakDay,
+      label: `Day ${safeStreakDay} Daily Check-In (+1 pt)`.slice(0, 120),
+      createdAt: serverTimestamp(),
+    });
+
+    if (milestoneBonus > 0) {
+      const milestoneId = `milestone-${safeDate}`;
+      const milestoneRef = doc(db, "users", userId, "rewardEvents", milestoneId);
+      batch.set(milestoneRef, {
+        userId,
+        dateKey: safeDate,
+        eventType: "milestone",
+        points: milestoneBonus,
+        streakDay: safeStreakDay,
+        label: `Day ${safeStreakDay} Milestone Extra Reward (+${milestoneBonus} pts)`.slice(
+          0,
+          120
+        ),
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    return { dailyAwarded: true, milestoneBonus };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, dailyPath);
+  }
+}
+
+/**
+ * Awards +5 points for playing a stress-relief game (idempotent once per game per day).
+ */
+export async function recordGameReward(
+  userId: string,
+  dateKey: string,
+  gameId: GameId,
+  gameLabel: string,
+  streakDay: number
+): Promise<boolean> {
+  const safeDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dateKey)
+    ? dateKey
+    : getTodayDateKey();
+  const safeStreakDay = Math.max(1, Math.min(3650, Math.round(streakDay)));
+  const eventId = `game-${safeDate}-${gameId}`;
+  const path = `users/${userId}/rewardEvents/${eventId}`;
+  const ref = doc(db, "users", userId, "rewardEvents", eventId);
+
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      return false;
+    }
+    await setDoc(ref, {
+      userId,
+      dateKey: safeDate,
+      eventType: "game",
+      points: 5,
+      streakDay: safeStreakDay,
+      gameId,
+      label: `Played ${gameLabel} (+5 pts)`.slice(0, 120),
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Permanently deletes all Firestore wellness subcollections and the parent /users/{userId}
+ * document owned by the signed-in user (required for Google Play Store account deletion policy).
+ */
+export async function deleteUserAccountData(userId: string): Promise<void> {
+  const subcollections = [
+    "dailyUpdates",
+    "moodEntries",
+    "journalEntries",
+    "cbtReframes",
+    "appointments",
+    "voiceSessions",
+    "rewardEvents",
+  ];
+
+  for (const sub of subcollections) {
+    const path = `users/${userId}/${sub}`;
+    try {
+      const q = query(
+        collection(db, "users", userId, sub),
+        where("userId", "==", userId)
+      );
+      const snap = await getDocs(q);
+      if (snap.empty) continue;
+
+      const docs = snap.docs;
+      for (let i = 0; i < docs.length; i += 400) {
+        const batch = writeBatch(db);
+        docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+
+  const profilePath = `users/${userId}`;
+  try {
+    await deleteDoc(doc(db, "users", userId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, profilePath);
+  }
+}

@@ -1,0 +1,1798 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Sunlit Sanctuary — Peaceful 3D VR Room</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #161310;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+    .glass-panel {
+      background: rgba(26, 22, 18, 0.58);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 244, 228, 0.16);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+    }
+    .glass-btn {
+      background: rgba(255, 248, 238, 0.1);
+      border: 1px solid rgba(255, 248, 238, 0.18);
+      transition: all 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .glass-btn:hover {
+      background: rgba(255, 248, 238, 0.22);
+      border-color: rgba(255, 236, 198, 0.45);
+      transform: translateY(-1px);
+    }
+    .glass-btn.active {
+      background: rgba(245, 194, 118, 0.28);
+      border-color: rgba(255, 218, 158, 0.65);
+      color: #fff6e5;
+    }
+    #vr-btn-container button {
+      position: static !important;
+      width: auto !important;
+      padding: 10px 18px !important;
+      border-radius: 9999px !important;
+      background: rgba(245, 194, 118, 0.25) !important;
+      border: 1px solid rgba(255, 218, 158, 0.5) !important;
+      color: #fff8eb !important;
+      font-family: 'Inter', sans-serif !important;
+      font-size: 13px !important;
+      font-weight: 500 !important;
+      letter-spacing: 0.02em !important;
+      backdrop-filter: blur(12px) !important;
+      cursor: pointer !important;
+      opacity: 1 !important;
+      transition: all 0.25s ease !important;
+    }
+    #vr-btn-container button:hover {
+      background: rgba(245, 194, 118, 0.42) !important;
+    }
+    @keyframes pulseGentle {
+      0%, 100% { transform: scale(1); opacity: 0.85; }
+      50% { transform: scale(1.08); opacity: 1; }
+    }
+    .pulse-gentle {
+      animation: pulseGentle 3s ease-in-out infinite;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Loading Overlay -->
+  <div id="loading-screen" class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#181411] text-[#f9efe1] transition-opacity duration-700">
+    <div class="w-12 h-12 rounded-full border-2 border-[#f3c683]/30 border-t-[#f3c683] animate-spin mb-5"></div>
+    <h1 class="text-xl font-medium tracking-wide text-[#fff6e9]">Sunlit Sanctuary</h1>
+    <p class="text-xs text-[#cbbba8] mt-1.5 tracking-wider uppercase">Crafting light, textures & calm...</p>
+  </div>
+
+  <!-- Minimalist HUD -->
+  <div id="hud-root" class="fixed inset-0 pointer-events-none z-20 flex flex-col justify-between p-4 sm:p-6 transition-opacity duration-500">
+    
+    <!-- Top Bar -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <!-- Title & Mood Switcher -->
+      <div class="glass-panel pointer-events-auto rounded-2xl px-4 py-2.5 flex items-center gap-3 text-[#fbf3e8]">
+        <div class="w-2.5 h-2.5 rounded-full bg-amber-300 shadow-[0_0_12px_#fcd34d] pulse-gentle"></div>
+        <div>
+          <div class="text-sm font-medium leading-tight">Sunlit Sanctuary</div>
+          <div id="zone-label" class="text-[11px] text-[#d5c6b3]">Living Lounge • Golden Hour</div>
+        </div>
+        <div class="h-6 w-[1px] bg-white/15 mx-1 hidden sm:block"></div>
+        <div class="flex items-center gap-1.5">
+          <button data-mood="golden" class="mood-btn glass-btn active text-xs px-2.5 py-1.5 rounded-xl text-[#f7ebd9]" title="Warm Golden Hour">Golden Hour</button>
+          <button data-mood="morning" class="mood-btn glass-btn text-xs px-2.5 py-1.5 rounded-xl text-[#f7ebd9]" title="Fresh Morning Dew">Morning Dew</button>
+          <button data-mood="sunset" class="mood-btn glass-btn text-xs px-2.5 py-1.5 rounded-xl text-[#f7ebd9]" title="Serene Sunset Glow">Sunset Glow</button>
+        </div>
+      </div>
+
+      <!-- Right Controls: Sound, VR & Hide HUD -->
+      <div class="flex items-center gap-2 pointer-events-auto">
+        <div id="vr-btn-container"></div>
+
+        <button id="audio-toggle" class="glass-panel glass-btn rounded-full px-3.5 py-2.5 flex items-center gap-2 text-xs font-medium text-[#fbf3e8]" title="Toggle Peaceful Ambient Soundscape">
+          <svg id="audio-icon-off" class="w-4 h-4 text-amber-200/80" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/>
+          </svg>
+          <svg id="audio-icon-on" class="w-4 h-4 text-amber-300 hidden" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14"/>
+          </svg>
+          <span id="audio-label">Ambience Off</span>
+        </button>
+
+        <button id="hud-hide-btn" class="glass-panel glass-btn rounded-full p-2.5 text-[#fbf3e8]" title="Hide Interface for Pure Immersion">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+            <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Bottom Controls & Guide -->
+    <div class="flex items-end justify-between gap-4">
+      <!-- Virtual Touch Joystick (for Mobile / Tablet / Easy One-Hand Walk) -->
+      <div id="joystick-zone" class="pointer-events-auto relative w-28 h-28 rounded-full glass-panel flex items-center justify-center touch-none sm:opacity-80 hover:opacity-100 transition-opacity">
+        <div class="w-16 h-16 rounded-full border border-white/15 flex items-center justify-center">
+          <div id="joystick-knob" class="w-9 h-9 rounded-full bg-[#f6cf92]/75 border border-white/50 shadow-lg transition-transform duration-75"></div>
+        </div>
+        <span class="absolute -top-6 text-[10px] tracking-wider uppercase text-[#e6d7c3]/80 font-medium">Walk</span>
+      </div>
+
+      <!-- Center Quick Teleport / Viewpoints -->
+      <div class="glass-panel pointer-events-auto rounded-2xl px-3 py-2 hidden md:flex items-center gap-2 text-xs text-[#efe3d3]">
+        <span class="text-[11px] text-[#cbbba8] px-1">Spots:</span>
+        <button data-spot="lounge" class="spot-btn glass-btn px-2.5 py-1.5 rounded-xl">Cozy Sofa</button>
+        <button data-spot="window" class="spot-btn glass-btn px-2.5 py-1.5 rounded-xl">Window View</button>
+        <button data-spot="balcony" class="spot-btn glass-btn px-2.5 py-1.5 rounded-xl">Lake Balcony</button>
+        <button data-spot="reading" class="spot-btn glass-btn px-2.5 py-1.5 rounded-xl">Reading Nook</button>
+      </div>
+
+      <!-- Navigation Hint Pill -->
+      <div class="glass-panel pointer-events-auto rounded-2xl px-4 py-2.5 text-[11px] text-[#e7d9c6] max-w-[230px] sm:max-w-xs leading-relaxed">
+        <div class="font-medium text-[#fff5e4] mb-0.5">Explore Freely</div>
+        <div><span class="text-amber-300">WASD / Arrows</span> or Joystick to walk</div>
+        <div><span class="text-amber-300">Drag</span> or <span class="text-amber-300">Double-Click</span> to look 360°</div>
+        <div><span class="text-amber-300">Tap glowing floor rings</span> to glide</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Restore HUD Button (when hidden) -->
+  <button id="hud-show-btn" class="fixed top-4 right-4 z-30 hidden glass-panel glass-btn rounded-full px-3.5 py-2 text-xs text-[#fbf3e8] items-center gap-2">
+    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"/>
+    </svg>
+    <span>Show Controls</span>
+  </button>
+
+  <!-- Three.js + WebXR Module -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { VRButton } from 'three/addons/webxr/VRButton.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+    /**
+     * ============================================================================
+     * 1. PROCEDURAL PBR TEXTURE GENERATOR (Wood, Linen, Rug, Plaster, Foliage)
+     * ============================================================================
+     */
+    function createOakWoodTextures() {
+      const width = 1024, height = 1024;
+      const colorCanvas = document.createElement('canvas');
+      const bumpCanvas = document.createElement('canvas');
+      const roughCanvas = document.createElement('canvas');
+      colorCanvas.width = bumpCanvas.width = roughCanvas.width = width;
+      colorCanvas.height = bumpCanvas.height = roughCanvas.height = height;
+
+      const cCtx = colorCanvas.getContext('2d');
+      const bCtx = bumpCanvas.getContext('2d');
+      const rCtx = roughCanvas.getContext('2d');
+
+      const plankRows = 8;
+      const plankCols = 2;
+      const plankH = height / plankRows;
+      const plankW = width / plankCols;
+
+      for (let row = 0; row < plankRows; row++) {
+        const xOffset = (row % 2) * (plankW * 0.5);
+        for (let col = -1; col <= plankCols; col++) {
+          const px = col * plankW + xOffset;
+          const py = row * plankH;
+
+          // Subtle warm honey-oak tone variation per plank
+          const toneShift = (Math.sin(row * 13.7 + col * 7.3) * 0.5 + 0.5);
+          const r = Math.floor(178 + toneShift * 26);
+          const g = Math.floor(132 + toneShift * 22);
+          const b = Math.floor(88 + toneShift * 16);
+
+          cCtx.fillStyle = `rgb(${r},${g},${b})`;
+          cCtx.fillRect(px, py, plankW, plankH);
+
+          const baseRough = Math.floor(95 + toneShift * 35);
+          rCtx.fillStyle = `rgb(${baseRough},${baseRough},${baseRough})`;
+          rCtx.fillRect(px, py, plankW, plankH);
+
+          bCtx.fillStyle = 'rgb(140,140,140)';
+          bCtx.fillRect(px, py, plankW, plankH);
+
+          // Fine organic wood grain fibers
+          const seed = row * 31 + col * 17;
+          for (let y = 2; y < plankH - 2; y += 2) {
+            const wave = Math.sin((y + seed) * 0.14) * 6 + Math.cos((y * 0.05) + seed) * 4;
+            const alpha = 0.06 + (Math.sin(y * 0.37 + seed) * 0.5 + 0.5) * 0.09;
+            cCtx.strokeStyle = `rgba(92, 58, 28, ${alpha})`;
+            cCtx.lineWidth = 1.4;
+            cCtx.beginPath();
+            cCtx.moveTo(px, py + y);
+            cCtx.bezierCurveTo(
+              px + plankW * 0.33, py + y + wave,
+              px + plankW * 0.66, py + y - wave,
+              px + plankW, py + y
+            );
+            cCtx.stroke();
+
+            bCtx.strokeStyle = `rgba(110, 110, 110, ${alpha * 1.4})`;
+            bCtx.lineWidth = 1;
+            bCtx.beginPath();
+            bCtx.moveTo(px, py + y);
+            bCtx.lineTo(px + plankW, py + y + wave * 0.25);
+            bCtx.stroke();
+          }
+
+          // Plank bevel seams
+          cCtx.strokeStyle = 'rgba(72, 46, 24, 0.55)';
+          cCtx.lineWidth = 2.5;
+          cCtx.strokeRect(px + 1, py + 1, plankW - 2, plankH - 2);
+
+          bCtx.strokeStyle = 'rgb(30, 30, 30)';
+          bCtx.lineWidth = 3;
+          bCtx.strokeRect(px + 1, py + 1, plankW - 2, plankH - 2);
+
+          rCtx.strokeStyle = 'rgb(210, 210, 210)';
+          rCtx.lineWidth = 3;
+          rCtx.strokeRect(px + 1, py + 1, plankW - 2, plankH - 2);
+        }
+      }
+
+      const map = new THREE.CanvasTexture(colorCanvas);
+      const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+      const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+      [map, bumpMap, roughnessMap].forEach(t => {
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.repeat.set(3.5, 3.5);
+        t.anisotropy = 8;
+      });
+      map.colorSpace = THREE.SRGBColorSpace;
+      return { map, bumpMap, roughnessMap };
+    }
+
+    function createLinenFabricTextures(baseHex = '#ede4d5', weaveContrast = 0.08) {
+      const size = 512;
+      const colorCanvas = document.createElement('canvas');
+      const bumpCanvas = document.createElement('canvas');
+      colorCanvas.width = bumpCanvas.width = size;
+      colorCanvas.height = bumpCanvas.height = size;
+
+      const cCtx = colorCanvas.getContext('2d');
+      const bCtx = bumpCanvas.getContext('2d');
+
+      cCtx.fillStyle = baseHex;
+      cCtx.fillRect(0, 0, size, size);
+      bCtx.fillStyle = '#808080';
+      bCtx.fillRect(0, 0, size, size);
+
+      // Cross-hatch linen weave
+      for (let i = 0; i < size; i += 4) {
+        cCtx.fillStyle = i % 8 === 0 ? `rgba(255,255,255,${weaveContrast})` : `rgba(80,65,50,${weaveContrast})`;
+        cCtx.fillRect(i, 0, 2, size);
+        cCtx.fillRect(0, i, size, 2);
+
+        bCtx.fillStyle = i % 8 === 0 ? 'rgba(210,210,210,0.45)' : 'rgba(65,65,65,0.45)';
+        bCtx.fillRect(i, 0, 2, size);
+        bCtx.fillRect(0, i, size, 2);
+      }
+
+      const map = new THREE.CanvasTexture(colorCanvas);
+      const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+      [map, bumpMap].forEach(t => {
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.repeat.set(6, 6);
+        t.anisotropy = 4;
+      });
+      map.colorSpace = THREE.SRGBColorSpace;
+      return { map, bumpMap };
+    }
+
+    function createWovenRugTexture() {
+      const size = 1024;
+      const canvas = document.createElement('canvas');
+      const bump = document.createElement('canvas');
+      canvas.width = bump.width = size;
+      canvas.height = bump.height = size;
+      const ctx = canvas.getContext('2d');
+      const bCtx = bump.getContext('2d');
+
+      ctx.fillStyle = '#e8dfd1';
+      ctx.fillRect(0, 0, size, size);
+      bCtx.fillStyle = '#777';
+      bCtx.fillRect(0, 0, size, size);
+
+      // Warm geometric Moroccan / Nordic subtle lines
+      ctx.strokeStyle = '#c8b49a';
+      ctx.lineWidth = 10;
+      ctx.strokeRect(48, 48, size - 96, size - 96);
+      ctx.strokeStyle = '#b99c7b';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(72, 72, size - 144, size - 144);
+
+      // Diamond motifs
+      ctx.strokeStyle = 'rgba(165, 134, 102, 0.45)';
+      ctx.lineWidth = 5;
+      for (let gx = 220; gx <= size - 220; gx += 195) {
+        for (let gy = 220; gy <= size - 220; gy += 195) {
+          ctx.beginPath();
+          ctx.moveTo(gx, gy - 55);
+          ctx.lineTo(gx + 55, gy);
+          ctx.lineTo(gx, gy + 55);
+          ctx.lineTo(gx - 55, gy);
+          ctx.closePath();
+          ctx.stroke();
+        }
+      }
+
+      // Soft wool loop texture
+      for (let y = 0; y < size; y += 4) {
+        for (let x = 0; x < size; x += 6) {
+          const n = Math.sin(x * 0.3 + y * 0.7) * 14;
+          ctx.fillStyle = n > 0 ? 'rgba(255,252,245,0.14)' : 'rgba(130,110,90,0.1)';
+          ctx.fillRect(x, y, 4, 3);
+          const bv = Math.floor(128 + n * 4);
+          bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+          bCtx.fillRect(x, y, 4, 3);
+        }
+      }
+
+      const map = new THREE.CanvasTexture(canvas);
+      const bumpMap = new THREE.CanvasTexture(bump);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = 8;
+      return { map, bumpMap };
+    }
+
+    function createPlasterTexture() {
+      const size = 512;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#f6efe4';
+      ctx.fillRect(0, 0, size, size);
+
+      for (let i = 0; i < 6500; i++) {
+        const x = Math.random() * size;
+        const y = Math.random() * size;
+        const r = 1 + Math.random() * 4;
+        ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.16)' : 'rgba(205,190,172,0.14)';
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(4, 4);
+      return tex;
+    }
+
+    function createArtCanvasTexture(variant = 0) {
+      const w = 512, h = 640;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#f8f2e7';
+      ctx.fillRect(0, 0, w, h);
+
+      if (variant === 0) {
+        // Minimalist golden sun & serene arches
+        ctx.fillStyle = '#e8b878';
+        ctx.beginPath();
+        ctx.arc(w * 0.5, h * 0.36, 95, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#c88c64';
+        ctx.beginPath();
+        ctx.arc(w * 0.5, h * 0.72, 165, Math.PI, 0);
+        ctx.fill();
+
+        ctx.fillStyle = '#6f8772';
+        ctx.beginPath();
+        ctx.arc(w * 0.36, h * 0.78, 120, Math.PI, 0);
+        ctx.fill();
+      } else {
+        // Botanical calming sage & terracotta shapes
+        ctx.fillStyle = '#dfd3c1';
+        ctx.fillRect(60, 70, w - 120, h - 140);
+
+        ctx.fillStyle = '#67826b';
+        ctx.beginPath();
+        ctx.ellipse(w * 0.45, h * 0.48, 70, 145, -0.25, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#d39b6a';
+        ctx.beginPath();
+        ctx.ellipse(w * 0.58, h * 0.56, 55, 115, 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    /**
+     * ============================================================================
+     * 2. SCENE, RENDERER, CAMERA & WEBXR INITIALIZATION
+     * ============================================================================
+     */
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // Append WebXR VR Button if supported
+    const vrBtnContainer = document.getElementById('vr-btn-container');
+    try {
+      const vrButton = VRButton.createButton(renderer);
+      vrBtnContainer.appendChild(vrButton);
+    } catch (e) {
+      // Gracefully ignore if WebXR isn't exposed in sandboxed iframe
+    }
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2('#f4d7b2', 0.011);
+
+    // Subtle procedural environment reflection map for glass, brass, ceramic & water
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
+    scene.environmentIntensity = 0.55;
+
+    // Player Rig (so both Desktop first-person & VR headset locomotion move smoothly together)
+    const playerRig = new THREE.Group();
+    playerRig.position.set(0, 0, 2.3);
+    scene.add(playerRig);
+
+    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 250);
+    camera.position.set(0, 1.62, 0); // Natural human standing eye-level (1.62m)
+    playerRig.add(camera);
+
+    // Camera look state
+    const lookState = {
+      yaw: 0.18,
+      pitch: -0.03,
+      targetYaw: 0.18,
+      targetPitch: -0.03
+    };
+
+    /**
+     * ============================================================================
+     * 3. REALISTIC GOLDEN HOUR LIGHTING & VOLUMETRIC-STYLE SUNBEAMS
+     * ============================================================================
+     */
+    const hemiLight = new THREE.HemisphereLight('#fff4e2', '#b88c64', 0.85);
+    hemiLight.position.set(0, 8, 0);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight('#ffcf8b', 3.1);
+    sunLight.position.set(-10, 6.8, -14);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 1;
+    sunLight.shadow.camera.far = 42;
+    const d = 10;
+    sunLight.shadow.camera.left = -d;
+    sunLight.shadow.camera.right = d;
+    sunLight.shadow.camera.top = d;
+    sunLight.shadow.camera.bottom = -d;
+    sunLight.shadow.bias = -0.0004;
+    sunLight.shadow.normalBias = 0.02;
+    scene.add(sunLight);
+
+    // Warm interior bounce fill light
+    const warmBounceLight = new THREE.PointLight('#ffbe73', 1.4, 14, 1.5);
+    warmBounceLight.position.set(-0.5, 1.1, -1.2);
+    scene.add(warmBounceLight);
+
+    // Cozy reading lamp warm glow
+    const lampLight = new THREE.PointLight('#ffaa4c', 1.8, 7, 1.6);
+    lampLight.position.set(3.2, 1.85, -2.5);
+    scene.add(lampLight);
+
+    // Candle flickering light
+    const candleLight = new THREE.PointLight('#ff9d3b', 0.65, 3.2, 2);
+    candleLight.position.set(-0.35, 0.62, -0.55);
+    scene.add(candleLight);
+
+    /**
+     * ============================================================================
+     * 4. SERENE OUTDOOR PANORAMA (Sky Dome, Distant Mountains, Lake, Swaying Trees)
+     * ============================================================================
+     */
+    // Custom Sky Gradient Dome
+    const skyGeo = new THREE.SphereGeometry(140, 32, 24);
+    const skyUniforms = {
+      topColor: { value: new THREE.Color('#6f96c4') },
+      midColor: { value: new THREE.Color('#f4c892') },
+      bottomColor: { value: new THREE.Color('#ffe8c4') },
+      sunDir: { value: new THREE.Vector3(-10, 6.8, -14).normalize() }
+    };
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: skyUniforms,
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 midColor;
+        uniform vec3 bottomColor;
+        uniform vec3 sunDir;
+        varying vec3 vWorldPos;
+        void main() {
+          vec3 dir = normalize(vWorldPos);
+          float h = clamp(dir.y, 0.0, 1.0);
+          vec3 col = mix(bottomColor, midColor, smoothstep(0.0, 0.22, h));
+          col = mix(col, topColor, smoothstep(0.22, 0.85, h));
+          float sunAmt = max(dot(dir, sunDir), 0.0);
+          col += vec3(1.0, 0.82, 0.52) * pow(sunAmt, 14.0) * 0.55;
+          col += vec3(1.0, 0.95, 0.85) * pow(sunAmt, 180.0) * 1.4;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    const skyDome = new THREE.Mesh(skyGeo, skyMat);
+    scene.add(skyDome);
+
+    // Tranquil Lake Water Surface
+    const lakeGeo = new THREE.PlaneGeometry(240, 160, 48, 48);
+    const lakeMat = new THREE.MeshStandardMaterial({
+      color: '#5f8799',
+      roughness: 0.14,
+      metalness: 0.78,
+      envMapIntensity: 1.3
+    });
+    const lakeMesh = new THREE.Mesh(lakeGeo, lakeMat);
+    lakeMesh.rotation.x = -Math.PI / 2;
+    lakeMesh.position.set(0, -1.8, -55);
+    scene.add(lakeMesh);
+
+    // Layered Misty Mountain Silhouettes
+    function createMountainRange(zPos, heightScale, colorHex, seedOffset) {
+      const geo = new THREE.PlaneGeometry(220, 42, 96, 12);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        if (y > -18) {
+          const normY = (y + 21) / 42;
+          const ridge =
+            Math.sin(x * 0.045 + seedOffset) * 7.5 +
+            Math.cos(x * 0.11 - seedOffset * 1.3) * 4.2 +
+            Math.sin(x * 0.27 + seedOffset * 2.1) * 1.6;
+          pos.setY(i, y + (ridge + 8) * normY * heightScale);
+        }
+      }
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        roughness: 0.95,
+        metalness: 0.0
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(0, 7.5, zPos);
+      scene.add(mesh);
+      return mesh;
+    }
+    const farMountains = createMountainRange(-98, 1.25, '#99a8bd', 1.2);
+    const midMountains = createMountainRange(-72, 0.92, '#7d939e', 3.7);
+
+    // Lush Lakeside Garden & Swaying Trees outside the Balcony
+    const gardenGround = new THREE.Mesh(
+      new THREE.PlaneGeometry(80, 24),
+      new THREE.MeshStandardMaterial({ color: '#58754b', roughness: 0.92 })
+    );
+    gardenGround.rotation.x = -Math.PI / 2;
+    gardenGround.position.set(0, -1.25, -14);
+    scene.add(gardenGround);
+
+    const outdoorTrees = [];
+    function createOutdoorTree(x, z, scale = 1) {
+      const tree = new THREE.Group();
+      tree.position.set(x, -1.25, z);
+
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14 * scale, 0.24 * scale, 3.2 * scale, 8),
+        new THREE.MeshStandardMaterial({ color: '#5c4636', roughness: 0.9 })
+      );
+      trunk.position.y = 1.6 * scale;
+      tree.add(trunk);
+
+      const foliageColors = ['#5c824c', '#6c9354', '#4d7041'];
+      for (let i = 0; i < 4; i++) {
+        const crown = new THREE.Mesh(
+          new THREE.DodecahedronGeometry((1.25 - i * 0.16) * scale, 1),
+          new THREE.MeshStandardMaterial({
+            color: foliageColors[i % foliageColors.length],
+            roughness: 0.82
+          })
+        );
+        crown.position.set(
+          Math.sin(i * 2.1) * 0.45 * scale,
+          (2.9 + i * 0.65) * scale,
+          Math.cos(i * 1.9) * 0.45 * scale
+        );
+        tree.add(crown);
+      }
+
+      scene.add(tree);
+      outdoorTrees.push({ group: tree, phase: Math.random() * Math.PI * 2 });
+    }
+    createOutdoorTree(-6.2, -9.5, 1.15);
+    createOutdoorTree(-3.4, -12.5, 0.95);
+    createOutdoorTree(4.6, -10.8, 1.2);
+    createOutdoorTree(7.4, -8.8, 1.05);
+
+    /**
+     * ============================================================================
+     * 5. ARCHITECTURAL SANCTUARY ROOM + PANORAMIC WINDOWS + WOODEN BALCONY
+     * ============================================================================
+     */
+    const oakTex = createOakWoodTextures();
+    const plasterBump = createPlasterTexture();
+
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: oakTex.map,
+      bumpMap: oakTex.bumpMap,
+      bumpScale: 0.015,
+      roughnessMap: oakTex.roughnessMap,
+      roughness: 0.65,
+      metalness: 0.04
+    });
+
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: '#f5ede0',
+      bumpMap: plasterBump,
+      bumpScale: 0.006,
+      roughness: 0.88,
+      metalness: 0.0
+    });
+
+    const warmTimberMat = new THREE.MeshStandardMaterial({
+      color: '#b88454',
+      bumpMap: oakTex.bumpMap,
+      bumpScale: 0.01,
+      roughness: 0.55
+    });
+
+    // Room Dimensions: Width = 8.4m (-4.2 to 4.2), Depth = 7.6m (-3.8 to 3.8), Height = 3.5m
+    const roomW = 8.4, roomD = 7.6, roomH = 3.5;
+
+    // Interior Oak Floor
+    const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(roomW, 0.2, roomD), floorMat);
+    floorMesh.position.set(0, -0.1, 0);
+    floorMesh.receiveShadow = true;
+    scene.add(floorMesh);
+
+    // Ceiling with Architectural Warm Wood Beams
+    const ceilingMesh = new THREE.Mesh(new THREE.BoxGeometry(roomW + 0.4, 0.2, roomD + 0.4), wallMat);
+    ceilingMesh.position.set(0, roomH + 0.1, 0);
+    scene.add(ceilingMesh);
+
+    for (let z = -3.0; z <= 3.0; z += 1.5) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(roomW, 0.16, 0.18), warmTimberMat);
+      beam.position.set(0, roomH - 0.08, z);
+      beam.castShadow = true;
+      beam.receiveShadow = true;
+      scene.add(beam);
+    }
+
+    // Back Wall (z = +3.8)
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(roomW + 0.4, roomH, 0.25), wallMat);
+    backWall.position.set(0, roomH / 2, roomD / 2 + 0.125);
+    backWall.receiveShadow = true;
+    scene.add(backWall);
+
+    // Right Wall (x = +4.2)
+    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.25, roomH, roomD + 0.4), wallMat);
+    rightWall.position.set(roomW / 2 + 0.125, roomH / 2, 0);
+    rightWall.receiveShadow = true;
+    scene.add(rightWall);
+
+    // Left Wall (x = -4.2) with a tall sunlit side window
+    const leftWallBack = new THREE.Mesh(new THREE.BoxGeometry(0.25, roomH, 3.8), wallMat);
+    leftWallBack.position.set(-roomW / 2 - 0.125, roomH / 2, 1.9);
+    leftWallBack.castShadow = true;
+    leftWallBack.receiveShadow = true;
+    scene.add(leftWallBack);
+
+    const leftWallFront = new THREE.Mesh(new THREE.BoxGeometry(0.25, roomH, 1.4), wallMat);
+    leftWallFront.position.set(-roomW / 2 - 0.125, roomH / 2, -3.1);
+    leftWallFront.castShadow = true;
+    leftWallFront.receiveShadow = true;
+    scene.add(leftWallFront);
+
+    const leftWindowHeader = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.55, 2.4), wallMat);
+    leftWindowHeader.position.set(-roomW / 2 - 0.125, roomH - 0.275, -1.2);
+    leftWindowHeader.castShadow = true;
+    scene.add(leftWindowHeader);
+
+    const leftWindowSill = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 2.4), wallMat);
+    leftWindowSill.position.set(-roomW / 2 - 0.125, 0.21, -1.2);
+    leftWindowSill.castShadow = true;
+    leftWindowSill.receiveShadow = true;
+    scene.add(leftWindowSill);
+
+    // Front Panoramic Window Wall (z = -3.8) with open sliding doorway to balcony
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: '#3c342e',
+      roughness: 0.42,
+      metalness: 0.65
+    });
+
+    // Top header beam across panoramic wall
+    const frontHeader = new THREE.Mesh(new THREE.BoxGeometry(roomW + 0.4, 0.28, 0.28), wallMat);
+    frontHeader.position.set(0, roomH - 0.14, -roomD / 2);
+    frontHeader.castShadow = true;
+    scene.add(frontHeader);
+
+    // Vertical slim mullions (leaving wide central walkway x = -1.1 to +1.3 open to balcony!)
+    const mullionX = [-4.15, -2.55, -1.15, 1.35, 2.75, 4.15];
+    mullionX.forEach(mx => {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, roomH, 0.12), frameMat);
+      post.position.set(mx, roomH / 2, -roomD / 2);
+      post.castShadow = true;
+      scene.add(post);
+    });
+
+    // Crystal-clear architectural glass panes (on left & right panels, center is open breeze!)
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.14,
+      roughness: 0.05,
+      metalness: 0.1,
+      reflectivity: 0.9,
+      depthWrite: false
+    });
+
+    const leftGlassPane = new THREE.Mesh(new THREE.PlaneGeometry(3.0, roomH - 0.28), glassMat);
+    leftGlassPane.position.set(-2.65, (roomH - 0.28) / 2, -roomD / 2);
+    scene.add(leftGlassPane);
+
+    const rightGlassPane = new THREE.Mesh(new THREE.PlaneGeometry(2.8, roomH - 0.28), glassMat);
+    rightGlassPane.position.set(2.75, (roomH - 0.28) / 2, -roomD / 2);
+    scene.add(rightGlassPane);
+
+    // Outdoor Wooden Balcony Deck (z = -3.8 to -6.3)
+    const deckMat = new THREE.MeshStandardMaterial({
+      map: oakTex.map,
+      bumpMap: oakTex.bumpMap,
+      bumpScale: 0.02,
+      color: '#c99b6e',
+      roughness: 0.72
+    });
+    const balconyDeck = new THREE.Mesh(new THREE.BoxGeometry(roomW + 0.2, 0.18, 2.6), deckMat);
+    balconyDeck.position.set(0, -0.11, -5.05);
+    balconyDeck.receiveShadow = true;
+    scene.add(balconyDeck);
+
+    // Glass & Timber Balcony Railing
+    const railTop = new THREE.Mesh(new THREE.BoxGeometry(roomW + 0.2, 0.07, 0.1), warmTimberMat);
+    railTop.position.set(0, 1.05, -6.28);
+    railTop.castShadow = true;
+    scene.add(railTop);
+
+    const balconyGlass = new THREE.Mesh(new THREE.BoxGeometry(roomW, 0.98, 0.03), glassMat);
+    balconyGlass.position.set(0, 0.52, -6.28);
+    scene.add(balconyGlass);
+
+    for (let rx = -4.1; rx <= 4.1; rx += 2.05) {
+      const baluster = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.05, 0.06), frameMat);
+      baluster.position.set(rx, 0.52, -6.28);
+      baluster.castShadow = true;
+      scene.add(baluster);
+    }
+
+    /**
+     * ============================================================================
+     * 6. COZY INTERIOR FURNISHINGS, PLANTS, BOOKS, STEAM & CANDLE FLAME
+     * ============================================================================
+     */
+    const linenCream = createLinenFabricTextures('#efe6d8', 0.06);
+    const linenSage = createLinenFabricTextures('#9eb09b', 0.08);
+    const linenTerracotta = createLinenFabricTextures('#d59a78', 0.08);
+    const rugTex = createWovenRugTexture();
+
+    // Plush Woven Area Rug
+    const rugMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(4.4, 0.025, 3.2),
+      new THREE.MeshStandardMaterial({
+        map: rugTex.map,
+        bumpMap: rugTex.bumpMap,
+        bumpScale: 0.02,
+        roughness: 0.94
+      })
+    );
+    rugMesh.position.set(-0.2, 0.012, -0.35);
+    rugMesh.receiveShadow = true;
+    scene.add(rugMesh);
+
+    // Cozy Scandinavian Curved Linen Sofa
+    const sofaGroup = new THREE.Group();
+    sofaGroup.position.set(-0.3, 0, 1.15);
+    scene.add(sofaGroup);
+
+    const sofaWoodBase = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.14, 0.98), warmTimberMat);
+    sofaWoodBase.position.y = 0.16;
+    sofaWoodBase.castShadow = true;
+    sofaWoodBase.receiveShadow = true;
+    sofaGroup.add(sofaWoodBase);
+
+    // Sofa legs
+    [[-1.25, -0.4], [1.25, -0.4], [-1.25, 0.4], [1.25, 0.4]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.02, 0.14, 12), warmTimberMat);
+      leg.position.set(lx, 0.07, lz);
+      sofaGroup.add(leg);
+    });
+
+    const sofaFabricMat = new THREE.MeshStandardMaterial({
+      map: linenCream.map,
+      bumpMap: linenCream.bumpMap,
+      bumpScale: 0.015,
+      roughness: 0.88
+    });
+
+    // Seat cushions
+    for (let i = -1; i <= 1; i++) {
+      const seatCushion = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.22, 0.88), sofaFabricMat);
+      seatCushion.position.set(i * 0.9, 0.34, -0.02);
+      seatCushion.castShadow = true;
+      seatCushion.receiveShadow = true;
+      sofaGroup.add(seatCushion);
+
+      const backCushion = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.46, 0.24), sofaFabricMat);
+      backCushion.position.set(i * 0.9, 0.64, 0.34);
+      backCushion.rotation.x = -0.14;
+      backCushion.castShadow = true;
+      backCushion.receiveShadow = true;
+      sofaGroup.add(backCushion);
+    }
+
+    // Sofa armrests
+    [-1.32, 1.32].forEach(ax => {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.44, 0.96), sofaFabricMat);
+      arm.position.set(ax, 0.44, 0);
+      arm.castShadow = true;
+      arm.receiveShadow = true;
+      sofaGroup.add(arm);
+    });
+
+    // Throw Pillows (Sage & Warm Terracotta)
+    const sagePillowMat = new THREE.MeshStandardMaterial({
+      map: linenSage.map,
+      bumpMap: linenSage.bumpMap,
+      bumpScale: 0.015,
+      roughness: 0.85
+    });
+    const terraPillowMat = new THREE.MeshStandardMaterial({
+      map: linenTerracotta.map,
+      bumpMap: linenTerracotta.bumpMap,
+      bumpScale: 0.015,
+      roughness: 0.85
+    });
+
+    function addPillow(x, y, z, rotY, rotZ, mat) {
+      const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.14), mat);
+      pillow.position.set(x, y, z);
+      pillow.rotation.set(-0.22, rotY, rotZ);
+      pillow.castShadow = true;
+      sofaGroup.add(pillow);
+    }
+    addPillow(-1.02, 0.58, 0.16, 0.32, 0.12, sagePillowMat);
+    addPillow(-0.74, 0.56, 0.2, 0.12, -0.08, terraPillowMat);
+    addPillow(1.02, 0.58, 0.16, -0.35, -0.14, terraPillowMat);
+
+    // Organic Oak Coffee Table
+    const tableGroup = new THREE.Group();
+    tableGroup.position.set(-0.3, 0, -0.45);
+    scene.add(tableGroup);
+
+    const tableTop = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.66, 0.055, 36), warmTimberMat);
+    tableTop.scale.set(1.35, 1, 0.85);
+    tableTop.position.y = 0.41;
+    tableTop.castShadow = true;
+    tableTop.receiveShadow = true;
+    tableGroup.add(tableTop);
+
+    for (let i = 0; i < 3; i++) {
+      const ang = (i * Math.PI * 2) / 3 + 0.4;
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.018, 0.41, 12), warmTimberMat);
+      leg.position.set(Math.cos(ang) * 0.55, 0.2, Math.sin(ang) * 0.36);
+      leg.rotation.z = -Math.cos(ang) * 0.12;
+      leg.rotation.x = Math.sin(ang) * 0.12;
+      leg.castShadow = true;
+      tableGroup.add(leg);
+    }
+
+    // Ceramic Tea Mug + Rising Steam Particles
+    const mugMat = new THREE.MeshStandardMaterial({ color: '#f7efe3', roughness: 0.25, metalness: 0.05 });
+    const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.042, 0.1, 20), mugMat);
+    mug.position.set(0.18, 0.485, 0.08);
+    mug.castShadow = true;
+    tableGroup.add(mug);
+
+    const teaLiquid = new THREE.Mesh(
+      new THREE.CircleGeometry(0.042, 18),
+      new THREE.MeshStandardMaterial({ color: '#8a5228', roughness: 0.15 })
+    );
+    teaLiquid.rotation.x = -Math.PI / 2;
+    teaLiquid.position.set(0.18, 0.532, 0.08);
+    tableGroup.add(teaLiquid);
+
+    // Open Hardcover Book on Coffee Table
+    const bookCover = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.015, 0.24),
+      new THREE.MeshStandardMaterial({ color: '#788c74', roughness: 0.7 })
+    );
+    bookCover.position.set(-0.26, 0.445, 0.04);
+    bookCover.rotation.y = 0.22;
+    bookCover.castShadow = true;
+    tableGroup.add(bookCover);
+
+    const bookPages = new THREE.Mesh(
+      new THREE.BoxGeometry(0.3, 0.022, 0.22),
+      new THREE.MeshStandardMaterial({ color: '#fcf8f0', roughness: 0.85 })
+    );
+    bookPages.position.set(-0.26, 0.456, 0.04);
+    bookPages.rotation.y = 0.22;
+    tableGroup.add(bookPages);
+
+    // Glass Candle Holder & Flickering Flame
+    const candleHolder = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.04, 0.09, 20),
+      new THREE.MeshPhysicalMaterial({ color: '#ffe8cc', transparent: true, opacity: 0.55, roughness: 0.1 })
+    );
+    candleHolder.position.set(-0.05, 0.48, -0.1);
+    tableGroup.add(candleHolder);
+
+    const candleFlame = new THREE.Mesh(
+      new THREE.SphereGeometry(0.014, 10, 10),
+      new THREE.MeshBasicMaterial({ color: '#ffcf6e' })
+    );
+    candleFlame.scale.set(0.7, 1.6, 0.7);
+    candleFlame.position.set(-0.05, 0.51, -0.1);
+    tableGroup.add(candleFlame);
+
+    // Reading Nook (Right Side: Cozy Lounge Chair + Tripod Floor Lamp + Bookshelf + Framed Art)
+    const nookChair = new THREE.Group();
+    nookChair.position.set(2.55, 0, -1.65);
+    nookChair.rotation.y = -0.68;
+    scene.add(nookChair);
+
+    const chairSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.42, 0.16, 24), terraPillowMat);
+    chairSeat.position.y = 0.36;
+    chairSeat.castShadow = true;
+    nookChair.add(chairSeat);
+
+    const chairBack = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.46, 0.46, 0.44, 24, 1, true, Math.PI * 0.65, Math.PI * 0.7),
+      terraPillowMat
+    );
+    chairBack.position.y = 0.62;
+    chairBack.castShadow = true;
+    nookChair.add(chairBack);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2 + Math.PI / 4;
+      const cLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.015, 0.34, 10), warmTimberMat);
+      cLeg.position.set(Math.cos(a) * 0.28, 0.17, Math.sin(a) * 0.28);
+      nookChair.add(cLeg);
+    }
+
+    // Warm Tripod Floor Lamp
+    const lampGroup = new THREE.Group();
+    lampGroup.position.set(3.25, 0, -2.55);
+    scene.add(lampGroup);
+
+    for (let i = 0; i < 3; i++) {
+      const a = (i * Math.PI * 2) / 3;
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.014, 1.55, 10), warmTimberMat);
+      leg.position.set(Math.cos(a) * 0.18, 0.76, Math.sin(a) * 0.18);
+      leg.rotation.z = Math.cos(a) * 0.16;
+      leg.rotation.x = -Math.sin(a) * 0.16;
+      leg.castShadow = true;
+      lampGroup.add(leg);
+    }
+
+    const lampShade = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.2, 0.28, 0.34, 28, 1, true),
+      new THREE.MeshStandardMaterial({
+        color: '#fff1d6',
+        emissive: '#ffb866',
+        emissiveIntensity: 0.45,
+        roughness: 0.75,
+        side: THREE.DoubleSide
+      })
+    );
+    lampShade.position.y = 1.65;
+    lampGroup.add(lampShade);
+
+    // Floating Oak Bookshelves & Decor on Right Wall
+    const bookColors = ['#8c9e87', '#d19875', '#e4d5be', '#748a96', '#c48668', '#b7a994'];
+    [1.25, 1.75].forEach((shelfY, sIdx) => {
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 1.85), warmTimberMat);
+      shelf.position.set(4.04, shelfY, 0.45);
+      shelf.castShadow = true;
+      shelf.receiveShadow = true;
+      scene.add(shelf);
+
+      // Books along shelf
+      let bz = -0.32 + sIdx * 0.12;
+      for (let b = 0; b < 7; b++) {
+        const bh = 0.22 + (b % 3) * 0.035;
+        const bt = 0.032 + (b % 2) * 0.012;
+        const book = new THREE.Mesh(
+          new THREE.BoxGeometry(0.19, bh, bt),
+          new THREE.MeshStandardMaterial({ color: bookColors[(b + sIdx * 2) % bookColors.length], roughness: 0.75 })
+        );
+        book.position.set(4.03, shelfY + 0.02 + bh / 2, bz);
+        book.castShadow = true;
+        scene.add(book);
+        bz += bt + 0.008;
+      }
+    });
+
+    // Minimalist Framed Botanical & Sun Art on Back Wall
+    function addFramedArt(x, y, z, rotY, variant) {
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.96, 1.22, 0.045), warmTimberMat);
+      frame.position.set(x, y, z);
+      frame.rotation.y = rotY;
+      frame.castShadow = true;
+      scene.add(frame);
+
+      const artPlane = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.84, 1.1),
+        new THREE.MeshStandardMaterial({ map: createArtCanvasTexture(variant), roughness: 0.65 })
+      );
+      artPlane.position.set(x, y, z - 0.025);
+      artPlane.rotation.y = rotY;
+      scene.add(artPlane);
+    }
+    addFramedArt(-0.95, 1.85, 3.77, Math.PI, 0);
+    addFramedArt(0.35, 1.85, 3.77, Math.PI, 1);
+
+    /**
+     * ============================================================================
+     * 7. LUSH INDOOR BIOPHILIC PLANTS & BILLOWING SHEER CURTAINS
+     * ============================================================================
+     */
+    const indoorLeaves = [];
+    const terracottaPotMat = new THREE.MeshStandardMaterial({ color: '#c47a56', roughness: 0.78 });
+    const ceramicPotMat = new THREE.MeshStandardMaterial({ color: '#efe7da', roughness: 0.35 });
+    const leafMat1 = new THREE.MeshStandardMaterial({ color: '#4c7548', roughness: 0.45, side: THREE.DoubleSide });
+    const leafMat2 = new THREE.MeshStandardMaterial({ color: '#618d56', roughness: 0.42, side: THREE.DoubleSide });
+
+    function createIndoorPlant(x, y, z, scale = 1, useCeramic = false) {
+      const plant = new THREE.Group();
+      plant.position.set(x, y, z);
+
+      const pot = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24 * scale, 0.18 * scale, 0.36 * scale, 24),
+        useCeramic ? ceramicPotMat : terracottaPotMat
+      );
+      pot.position.y = 0.18 * scale;
+      pot.castShadow = true;
+      pot.receiveShadow = true;
+      plant.add(pot);
+
+      const soil = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.22 * scale, 0.22 * scale, 0.04 * scale, 20),
+        new THREE.MeshStandardMaterial({ color: '#3b2d22', roughness: 0.95 })
+      );
+      soil.position.y = 0.34 * scale;
+      plant.add(soil);
+
+      // Organic arching stems & broad tropical leaves
+      const leafCount = 11;
+      for (let i = 0; i < leafCount; i++) {
+        const angle = (i / leafCount) * Math.PI * 2 + (i % 2) * 0.25;
+        const height = (0.45 + (i % 4) * 0.22) * scale;
+        const leafHolder = new THREE.Group();
+        leafHolder.position.set(0, 0.32 * scale, 0);
+        leafHolder.rotation.y = angle;
+
+        const stem = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.01 * scale, 0.015 * scale, height, 6),
+          leafMat1
+        );
+        stem.position.set(0.12 * scale, height * 0.5, 0);
+        stem.rotation.z = -0.32;
+        leafHolder.add(stem);
+
+        const bladeGeo = new THREE.SphereGeometry(0.22 * scale, 12, 10);
+        bladeGeo.scale(1.45, 0.06, 0.95);
+        const blade = new THREE.Mesh(bladeGeo, i % 2 === 0 ? leafMat1 : leafMat2);
+        blade.position.set(0.32 * scale, height * 0.95, 0);
+        blade.rotation.z = -0.55;
+        blade.castShadow = true;
+        leafHolder.add(blade);
+
+        plant.add(leafHolder);
+        indoorLeaves.push({
+          mesh: leafHolder,
+          baseZ: 0,
+          phase: i * 0.9 + x
+        });
+      }
+
+      scene.add(plant);
+      return plant;
+    }
+
+    createIndoorPlant(-3.35, 0, -2.95, 1.35, true);  // Lush Monstera by window
+    createIndoorPlant(3.45, 0, -3.05, 1.15, false);  // Corner Fiddle-Leaf plant
+    createIndoorPlant(-3.3, 0, 2.75, 1.25, false);   // Back corner botanicals
+    createIndoorPlant(-3.2, -0.02, -5.5, 1.0, false);// Balcony deck planter
+
+    // Gently Billowing Sheer Linen Curtains framing the open balcony sliding door
+    const curtainMat = new THREE.MeshStandardMaterial({
+      color: '#fffaf0',
+      transparent: true,
+      opacity: 0.62,
+      roughness: 0.9,
+      side: THREE.DoubleSide
+    });
+
+    function createCurtain(xPos) {
+      const geo = new THREE.PlaneGeometry(0.95, roomH - 0.15, 16, 24);
+      const curtain = new THREE.Mesh(geo, curtainMat);
+      curtain.position.set(xPos, (roomH - 0.15) / 2, -roomD / 2 + 0.16);
+      scene.add(curtain);
+      return { mesh: curtain, basePositions: Float32Array.from(geo.attributes.position.array) };
+    }
+    const leftCurtain = createCurtain(-1.55);
+    const rightCurtain = createCurtain(1.75);
+
+    /**
+     * ============================================================================
+     * 8. FLOATING GOLDEN DUST MOTES, SUNBEAM SHAFTS & RISING TEA STEAM
+     * ============================================================================
+     */
+    // Soft Volumetric-Style Light Shafts streaming through Panoramic Windows
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: '#ffe3b3',
+      transparent: true,
+      opacity: 0.055,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+
+    const sunBeams = [];
+    [-2.4, 0.1, 2.5].forEach(bx => {
+      const beam = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 6.2), beamMat);
+      beam.position.set(bx + 0.5, 1.6, -1.6);
+      beam.rotation.set(0.62, 0.25, -0.22);
+      scene.add(beam);
+      sunBeams.push(beam);
+    });
+
+    // Floating Golden Dust Motes
+    const moteCount = 240;
+    const moteGeo = new THREE.BufferGeometry();
+    const motePos = new Float32Array(moteCount * 3);
+    const motePhases = new Float32Array(moteCount);
+
+    for (let i = 0; i < moteCount; i++) {
+      motePos[i * 3] = (Math.random() - 0.5) * 7.6;
+      motePos[i * 3 + 1] = 0.25 + Math.random() * 2.9;
+      motePos[i * 3 + 2] = (Math.random() - 0.5) * 7.0;
+      motePhases[i] = Math.random() * Math.PI * 2;
+    }
+    moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+
+    const moteMat = new THREE.PointsMaterial({
+      color: '#ffe6b8',
+      size: 0.026,
+      transparent: true,
+      opacity: 0.65,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const dustMotes = new THREE.Points(moteGeo, moteMat);
+    scene.add(dustMotes);
+
+    // Rising Tea Steam Particles
+    const steamCount = 22;
+    const steamGeo = new THREE.BufferGeometry();
+    const steamPos = new Float32Array(steamCount * 3);
+    const steamProgress = new Float32Array(steamCount);
+    for (let i = 0; i < steamCount; i++) {
+      steamProgress[i] = i / steamCount;
+      steamPos[i * 3] = -0.12;
+      steamPos[i * 3 + 1] = 0.55;
+      steamPos[i * 3 + 2] = -0.37;
+    }
+    steamGeo.setAttribute('position', new THREE.BufferAttribute(steamPos, 3));
+    const steamMat = new THREE.PointsMaterial({
+      color: '#ffffff',
+      size: 0.045,
+      transparent: true,
+      opacity: 0.25,
+      depthWrite: false
+    });
+    const steamPoints = new THREE.Points(steamGeo, steamMat);
+    scene.add(steamPoints);
+
+    /**
+     * ============================================================================
+     * 9. TELEPORT FLOOR MARKERS (Effortless Click/Tap Gliding Across the Room)
+     * ============================================================================
+     */
+    const teleportSpots = [
+      { id: 'lounge', label: 'Living Lounge', pos: new THREE.Vector3(0, 0, 2.3), yaw: 0.15 },
+      { id: 'window', label: 'Panoramic Window', pos: new THREE.Vector3(-1.8, 0, -2.2), yaw: 0.28 },
+      { id: 'balcony', label: 'Lake View Balcony', pos: new THREE.Vector3(0.1, 0, -5.1), yaw: 0.05 },
+      { id: 'reading', label: 'Reading Nook', pos: new THREE.Vector3(1.85, 0, -1.1), yaw: -0.75 }
+    ];
+
+    const teleportMarkers = [];
+    const ringGeo = new THREE.RingGeometry(0.18, 0.25, 32);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: '#ffd996',
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide
+    });
+
+    teleportSpots.forEach(spot => {
+      const marker = new THREE.Mesh(ringGeo, ringMat.clone());
+      marker.rotation.x = -Math.PI / 2;
+      marker.position.set(spot.pos.x, 0.025, spot.pos.z);
+      marker.userData = spot;
+      scene.add(marker);
+      teleportMarkers.push(marker);
+    });
+
+    let glideTarget = null;
+    function glideToSpot(spot) {
+      glideTarget = spot.pos.clone();
+      if (typeof spot.yaw === 'number') {
+        lookState.targetYaw = spot.yaw;
+        lookState.targetPitch = -0.02;
+      }
+      document.getElementById('zone-label').textContent = `${spot.label} • ${currentMoodLabel}`;
+    }
+
+    document.querySelectorAll('.spot-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const found = teleportSpots.find(s => s.id === btn.dataset.spot);
+        if (found) glideToSpot(found);
+      });
+    });
+
+    /**
+     * ============================================================================
+     * 10. SMOOTH FIRST-PERSON MOVEMENT, COLLISIONS, MOUSE/TOUCH LOOK & JOYSTICK
+     * ============================================================================
+     */
+    const keys = {};
+    window.addEventListener('keydown', e => {
+      keys[e.code] = true;
+      glideTarget = null;
+    });
+    window.addEventListener('keyup', e => {
+      keys[e.code] = false;
+    });
+
+    // Pointer drag & Double-click PointerLock for 360° look
+    let isDragging = false;
+    let prevX = 0, prevY = 0;
+    let dragDistance = 0;
+
+    renderer.domElement.addEventListener('pointerdown', e => {
+      if (e.target !== renderer.domElement) return;
+      isDragging = true;
+      prevX = e.clientX;
+      prevY = e.clientY;
+      dragDistance = 0;
+    });
+
+    window.addEventListener('pointermove', e => {
+      if (document.pointerLockElement === renderer.domElement) {
+        lookState.targetYaw -= e.movementX * 0.0022;
+        lookState.targetPitch = Math.max(-1.25, Math.min(1.25, lookState.targetPitch - e.movementY * 0.0022));
+        return;
+      }
+      if (!isDragging) return;
+      const dx = e.clientX - prevX;
+      const dy = e.clientY - prevY;
+      dragDistance += Math.hypot(dx, dy);
+      prevX = e.clientX;
+      prevY = e.clientY;
+
+      lookState.targetYaw -= dx * 0.0038;
+      lookState.targetPitch = Math.max(-1.25, Math.min(1.25, lookState.targetPitch - dy * 0.0038));
+    });
+
+    const raycaster = new THREE.Raycaster();
+    const pointerNDC = new THREE.Vector2();
+
+    window.addEventListener('pointerup', e => {
+      if (isDragging && dragDistance < 8 && e.target === renderer.domElement) {
+        // Check if user tapped a glowing floor teleport ring
+        pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
+        pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        raycaster.setFromCamera(pointerNDC, camera);
+        const hits = raycaster.intersectObjects(teleportMarkers);
+        if (hits.length > 0) {
+          glideToSpot(hits[0].object.userData);
+        }
+      }
+      isDragging = false;
+    });
+
+    renderer.domElement.addEventListener('dblclick', () => {
+      if (renderer.domElement.requestPointerLock) {
+        renderer.domElement.requestPointerLock();
+      }
+    });
+
+    // Touch / Mouse Virtual Joystick
+    const joystickZone = document.getElementById('joystick-zone');
+    const joystickKnob = document.getElementById('joystick-knob');
+    const joyVec = { x: 0, y: 0 };
+    let joyActive = false;
+
+    function updateJoystick(clientX, clientY) {
+      const rect = joystickZone.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const maxR = rect.width * 0.34;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      joystickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+      joyVec.x = dx / maxR;
+      joyVec.y = dy / maxR;
+      glideTarget = null;
+    }
+
+    joystickZone.addEventListener('pointerdown', e => {
+      e.stopPropagation();
+      joyActive = true;
+      joystickZone.setPointerCapture(e.pointerId);
+      updateJoystick(e.clientX, e.clientY);
+    });
+    joystickZone.addEventListener('pointermove', e => {
+      if (!joyActive) return;
+      updateJoystick(e.clientX, e.clientY);
+    });
+    const resetJoystick = () => {
+      joyActive = false;
+      joyVec.x = 0;
+      joyVec.y = 0;
+      joystickKnob.style.transform = 'translate(0px, 0px)';
+    };
+    joystickZone.addEventListener('pointerup', resetJoystick);
+    joystickZone.addEventListener('pointercancel', resetJoystick);
+
+    // Collision Boundaries (Interior + Open Balcony Walkway)
+    function constrainPosition(pos) {
+      // Allow walking through the wide balcony doorway (x between -0.95 and +1.15)
+      const inBalconyDoorway = pos.x > -0.95 && pos.x < 1.15;
+
+      if (pos.z < -3.45 && !inBalconyDoorway && pos.z > -4.05) {
+        pos.z = -3.45;
+      }
+
+      if (pos.z < -3.8) {
+        // On the outdoor wooden balcony deck
+        pos.x = Math.max(-3.7, Math.min(3.7, pos.x));
+        pos.z = Math.max(-5.85, pos.z);
+      } else {
+        // Inside the main sanctuary room
+        pos.x = Math.max(-3.65, Math.min(3.65, pos.x));
+        pos.z = Math.min(3.25, pos.z);
+      }
+
+      // Soft circular collision around coffee table & sofa footprint
+      const dxSofa = pos.x - (-0.3);
+      const dzSofa = pos.z - 0.35;
+      if (Math.abs(dxSofa) < 1.48 && Math.abs(dzSofa) < 1.25) {
+        if (Math.abs(dxSofa) / 1.48 > Math.abs(dzSofa) / 1.25) {
+          pos.x = -0.3 + Math.sign(dxSofa) * 1.48;
+        } else {
+          pos.z = 0.35 + Math.sign(dzSofa) * 1.25;
+        }
+      }
+    }
+
+    /**
+     * ============================================================================
+     * 11. TIME-OF-DAY / MOOD PRESETS (Golden Hour, Morning Dew, Sunset Glow)
+     * ============================================================================
+     */
+    const moods = {
+      golden: {
+        label: 'Golden Hour',
+        topSky: '#6f96c4',
+        midSky: '#f4c892',
+        botSky: '#ffe8c4',
+        sunCol: '#ffcf8b',
+        sunInt: 3.1,
+        sunPos: [-10, 6.8, -14],
+        hemiSky: '#fff4e2',
+        hemiGround: '#b88c64',
+        fogCol: '#f4d7b2',
+        beamCol: '#ffe3b3',
+        exposure: 1.12
+      },
+      morning: {
+        label: 'Morning Dew',
+        topSky: '#68a4d8',
+        midSky: '#cbe4f2',
+        botSky: '#fff7e8',
+        sunCol: '#fff3dc',
+        sunInt: 2.75,
+        sunPos: [9, 9.5, -14],
+        hemiSky: '#f0f8ff',
+        hemiGround: '#9fb096',
+        fogCol: '#dceaf2',
+        beamCol: '#fff9ed',
+        exposure: 1.16
+      },
+      sunset: {
+        label: 'Sunset Glow',
+        topSky: '#4f5e8c',
+        midSky: '#e88e6b',
+        botSky: '#ffd09c',
+        sunCol: '#ff9c63',
+        sunInt: 2.95,
+        sunPos: [-12, 4.4, -14],
+        hemiSky: '#ffd9c2',
+        hemiGround: '#8c624d',
+        fogCol: '#e8b396',
+        beamCol: '#ffc08a',
+        exposure: 1.08
+      }
+    };
+
+    let currentMoodLabel = 'Golden Hour';
+    document.querySelectorAll('.mood-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const m = moods[btn.dataset.mood];
+        if (!m) return;
+        document.querySelectorAll('.mood-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentMoodLabel = m.label;
+
+        skyUniforms.topColor.value.set(m.topSky);
+        skyUniforms.midColor.value.set(m.midSky);
+        skyUniforms.botColor?.value?.set(m.botSky);
+        skyUniforms.bottomColor.value.set(m.botSky);
+        skyUniforms.sunDir.value.set(...m.sunPos).normalize();
+
+        sunLight.color.set(m.sunCol);
+        sunLight.intensity = m.sunInt;
+        sunLight.position.set(...m.sunPos);
+
+        hemiLight.color.set(m.hemiSky);
+        hemiLight.groundColor.set(m.hemiGround);
+        scene.fog.color.set(m.fogCol);
+        beamMat.color.set(m.beamCol);
+        renderer.toneMappingExposure = m.exposure;
+
+        document.getElementById('zone-label').textContent = `Sunlit Sanctuary • ${m.label}`;
+      });
+    });
+
+    /**
+     * ============================================================================
+     * 12. GENERATIVE PEACEFUL AMBIENT SOUNDSCAPE (Web Audio API — Zero External Files)
+     * ============================================================================
+     */
+    let audioCtx = null;
+    let audioEnabled = false;
+    let masterGain = null;
+    let chimeTimer = null;
+
+    function toggleAmbientAudio() {
+      const labelEl = document.getElementById('audio-label');
+      const iconOn = document.getElementById('audio-icon-on');
+      const iconOff = document.getElementById('audio-icon-off');
+
+      if (!audioEnabled) {
+        if (!audioCtx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          audioCtx = new AudioContext();
+          masterGain = audioCtx.createGain();
+          masterGain.gain.setValueAtTime(0.001, audioCtx.currentTime);
+          masterGain.connect(audioCtx.destination);
+
+          // 1. Soft Breeze Pink-ish Filtered Noise
+          const bufferSize = audioCtx.sampleRate * 3;
+          const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+          const data = noiseBuffer.getChannelData(0);
+          let lastOut = 0;
+          for (let i = 0; i < bufferSize; i++) {
+            const white = Math.random() * 2 - 1;
+            data[i] = (lastOut + 0.02 * white) / 1.02;
+            lastOut = data[i];
+            data[i] *= 0.6;
+          }
+          const breezeSource = audioCtx.createBufferSource();
+          breezeSource.buffer = noiseBuffer;
+          breezeSource.loop = true;
+
+          const breezeFilter = audioCtx.createBiquadFilter();
+          breezeFilter.type = 'lowpass';
+          breezeFilter.frequency.value = 340;
+
+          const breezeGain = audioCtx.createGain();
+          breezeGain.gain.value = 0.16;
+
+          breezeSource.connect(breezeFilter);
+          breezeFilter.connect(breezeGain);
+          breezeGain.connect(masterGain);
+          breezeSource.start();
+
+          // 2. Warm Harmonic Pad (Fmaj9 peaceful drone)
+          const padFreqs = [174.61, 220.0, 261.63, 329.63, 392.0];
+          padFreqs.forEach(freq => {
+            const osc = audioCtx.createOscillator();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+            const g = audioCtx.createGain();
+            g.gain.value = 0.022;
+            osc.connect(g);
+            g.connect(masterGain);
+            osc.start();
+          });
+
+          // 3. Gentle Pentatonic Wind Chimes & Distant Birdsong
+          const chimeNotes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+          chimeTimer = setInterval(() => {
+            if (!audioEnabled || !audioCtx) return;
+            const now = audioCtx.currentTime;
+            const note = chimeNotes[Math.floor(Math.random() * chimeNotes.length)];
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(note, now);
+
+            gain.gain.setValueAtTime(0.0001, now);
+            gain.gain.exponentialRampToValueAtTime(0.035, now + 0.04);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + 3.4);
+
+            osc.connect(gain);
+            gain.connect(masterGain);
+            osc.start(now);
+            osc.stop(now + 3.5);
+          }, 3200);
+        }
+
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        masterGain.gain.cancelScheduledValues(audioCtx.currentTime);
+        masterGain.gain.exponentialRampToValueAtTime(0.65, audioCtx.currentTime + 1.2);
+        audioEnabled = true;
+        labelEl.textContent = 'Ambience On';
+        iconOn.classList.remove('hidden');
+        iconOff.classList.add('hidden');
+      } else {
+        if (audioCtx && masterGain) {
+          masterGain.gain.cancelScheduledValues(audioCtx.currentTime);
+          masterGain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.6);
+        }
+        audioEnabled = false;
+        labelEl.textContent = 'Ambience Off';
+        iconOn.classList.add('hidden');
+        iconOff.classList.remove('hidden');
+      }
+    }
+
+    document.getElementById('audio-toggle').addEventListener('click', toggleAmbientAudio);
+
+    // Toggle HUD visibility for pure immersion
+    const hudRoot = document.getElementById('hud-root');
+    const hudShowBtn = document.getElementById('hud-show-btn');
+    document.getElementById('hud-hide-btn').addEventListener('click', () => {
+      hudRoot.classList.add('opacity-0', 'pointer-events-none');
+      hudShowBtn.classList.remove('hidden');
+      hudShowBtn.classList.add('flex');
+    });
+    hudShowBtn.addEventListener('click', () => {
+      hudRoot.classList.remove('opacity-0', 'pointer-events-none');
+      hudShowBtn.classList.add('hidden');
+      hudShowBtn.classList.remove('flex');
+    });
+
+    /**
+     * ============================================================================
+     * 13. MAIN ANIMATION LOOP (Physics, Head-Bob, Swaying Flora, Particles & Render)
+     * ============================================================================
+     */
+    const clock = new THREE.Clock();
+    const forwardVec = new THREE.Vector3();
+    const rightVec = new THREE.Vector3();
+    let walkBobPhase = 0;
+
+    function animateCurtain(curtainObj, t, phaseOffset) {
+      const pos = curtainObj.mesh.geometry.attributes.position;
+      const base = curtainObj.basePositions;
+      for (let i = 0; i < pos.count; i++) {
+        const bx = base[i * 3];
+        const by = base[i * 3 + 1];
+        const topFactor = Math.max(0, (1.65 - by) / 3.35); // Fixed at curtain rod at top
+        const wave = Math.sin(by * 2.1 + t * 1.45 + phaseOffset) * 0.085 * topFactor;
+        const ripple = Math.cos(bx * 6.0 + t * 1.8) * 0.025 * topFactor;
+        pos.setZ(i, wave + ripple);
+      }
+      pos.needsUpdate = true;
+    }
+
+    function renderLoop() {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const elapsed = clock.getElapsedTime();
+
+      // 1. Smooth Camera Rotation (Desktop / Touch)
+      if (!renderer.xr.isPresenting) {
+        lookState.yaw += (lookState.targetYaw - lookState.yaw) * Math.min(1, dt * 10);
+        lookState.pitch += (lookState.targetPitch - lookState.pitch) * Math.min(1, dt * 10);
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = lookState.yaw;
+        camera.rotation.x = lookState.pitch;
+      }
+
+      // 2. First-Person Walking & Head-Bob
+      let moveForward = 0;
+      let moveRight = 0;
+      if (keys['KeyW'] || keys['ArrowUp']) moveForward += 1;
+      if (keys['KeyS'] || keys['ArrowDown']) moveForward -= 1;
+      if (keys['KeyD'] || keys['ArrowRight']) moveRight += 1;
+      if (keys['KeyA'] || keys['ArrowLeft']) moveRight -= 1;
+
+      moveForward -= joyVec.y;
+      moveRight += joyVec.x;
+
+      const moveSpeed = 2.35; // Calm, unhurried walking pace (m/s)
+      let isMoving = false;
+
+      if (Math.hypot(moveForward, moveRight) > 0.05) {
+        isMoving = true;
+        camera.getWorldDirection(forwardVec);
+        forwardVec.y = 0;
+        forwardVec.normalize();
+        rightVec.crossVectors(forwardVec, new THREE.Vector3(0, 1, 0)).normalize();
+
+        const step = new THREE.Vector3()
+          .addScaledVector(forwardVec, moveForward)
+          .addScaledVector(rightVec, moveRight)
+          .normalize()
+          .multiplyScalar(moveSpeed * dt);
+
+        playerRig.position.add(step);
+        constrainPosition(playerRig.position);
+      } else if (glideTarget) {
+        const toTarget = glideTarget.clone().sub(playerRig.position);
+        toTarget.y = 0;
+        const dist = toTarget.length();
+        if (dist > 0.05) {
+          isMoving = true;
+          toTarget.normalize().multiplyScalar(Math.min(dist, 2.8 * dt));
+          playerRig.position.add(toTarget);
+        } else {
+          glideTarget = null;
+        }
+      }
+
+      // Subtle natural human walking head-bob
+      if (!renderer.xr.isPresenting) {
+        if (isMoving) {
+          walkBobPhase += dt * 7.8;
+          camera.position.y = 1.62 + Math.sin(walkBobPhase) * 0.022;
+        } else {
+          camera.position.y += (1.62 - camera.position.y) * Math.min(1, dt * 6);
+        }
+      }
+
+      // 3. Living Nature & Interior Micro-Animations
+      // Gentle breeze on indoor leaves & outdoor trees
+      indoorLeaves.forEach(item => {
+        item.mesh.rotation.z = Math.sin(elapsed * 1.1 + item.phase) * 0.032;
+      });
+      outdoorTrees.forEach(t => {
+        t.group.rotation.z = Math.sin(elapsed * 0.85 + t.phase) * 0.025;
+      });
+
+      // Sheer curtains billowing softly
+      animateCurtain(leftCurtain, elapsed, 0);
+      animateCurtain(rightCurtain, elapsed, 1.4);
+
+      // Flickering candle flame & warm light
+      const flicker = 0.92 + Math.sin(elapsed * 11.3) * 0.05 + Math.cos(elapsed * 17.7) * 0.04;
+      candleFlame.scale.set(0.7 * flicker, 1.6 * flicker, 0.7 * flicker);
+      candleLight.intensity = 0.62 * flicker;
+
+      // Floating golden dust motes
+      const mArr = dustMotes.geometry.attributes.position.array;
+      for (let i = 0; i < moteCount; i++) {
+        const ph = motePhases[i];
+        mArr[i * 3] += Math.sin(elapsed * 0.35 + ph) * 0.0012;
+        mArr[i * 3 + 1] += Math.cos(elapsed * 0.42 + ph) * 0.001;
+      }
+      dustMotes.geometry.attributes.position.needsUpdate = true;
+
+      // Rising tea steam wisps
+      const sArr = steamPoints.geometry.attributes.position.array;
+      for (let i = 0; i < steamCount; i++) {
+        steamProgress[i] += dt * 0.24;
+        if (steamProgress[i] > 1) steamProgress[i] -= 1;
+        const p = steamProgress[i];
+        sArr[i * 3] = -0.12 + Math.sin(p * 6 + i) * 0.028 * p;
+        sArr[i * 3 + 1] = 0.54 + p * 0.32;
+        sArr[i * 3 + 2] = -0.37 + Math.cos(p * 5 + i) * 0.028 * p;
+      }
+      steamPoints.geometry.attributes.position.needsUpdate = true;
+
+      // Gentle pulse on teleport rings
+      teleportMarkers.forEach((m, idx) => {
+        const s = 1 + Math.sin(elapsed * 2.4 + idx) * 0.08;
+        m.scale.set(s, s, 1);
+      });
+
+      renderer.render(scene, camera);
+    }
+
+    // Handle Responsive Window Resize
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Start Animation Loop & Fade Out Loading Screen
+    window.addEventListener('load', () => {
+      renderer.setAnimationLoop(renderLoop);
+      setTimeout(() => {
+        const loader = document.getElementById('loading-screen');
+        loader.style.opacity = '0';
+        setTimeout(() => loader.remove(), 750);
+      }, 450);
+    });
+  </script>
+</body>
+</html>

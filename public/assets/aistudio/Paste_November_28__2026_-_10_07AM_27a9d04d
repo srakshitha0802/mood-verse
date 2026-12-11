@@ -1,0 +1,2629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Kyoto Sanctuary — Sakura Zen Villa & Courtyard VR</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,400&display=swap" rel="stylesheet">
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            background-color: #141210;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            touch-action: none;
+        }
+        .serif-jp {
+            font-family: 'Cormorant Garamond', serif;
+        }
+        /* Japanese Washi & Charcoal Glassmorphic HUD */
+        .zen-panel {
+            background: rgba(20, 17, 16, 0.58);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid rgba(255, 228, 232, 0.16);
+            box-shadow: 0 10px 36px rgba(0, 0, 0, 0.34);
+        }
+        .zen-btn {
+            background: rgba(255, 241, 244, 0.08);
+            border: 1px solid rgba(255, 228, 232, 0.16);
+            transition: all 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .zen-btn:hover {
+            background: rgba(255, 228, 235, 0.2);
+            border-color: rgba(251, 207, 232, 0.45);
+            transform: translateY(-1px);
+        }
+        .zen-btn.active {
+            background: rgba(244, 143, 177, 0.28);
+            border-color: rgba(251, 207, 232, 0.72);
+            color: #fff1f5;
+        }
+        #reticle {
+            transition: transform 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
+        }
+        #reticle.interactive {
+            transform: translate(-50%, -50%) scale(1.75);
+            border-color: rgba(253, 186, 116, 0.95);
+            background-color: rgba(251, 146, 60, 0.28);
+        }
+        #joystick-zone {
+            touch-action: none;
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <!-- WebGL / WebXR Viewport -->
+    <div id="canvas-container" class="fixed inset-0 w-full h-full"></div>
+
+    <!-- Center Gaze Reticle & Object Prompt -->
+    <div id="reticle" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full border border-rose-100/70 bg-white/20 pointer-events-none z-20"></div>
+    <div id="hover-label" class="fixed top-1/2 left-1/2 translate-y-5 -translate-x-1/2 px-3.5 py-1.5 rounded-full zen-panel text-rose-50 text-xs font-medium tracking-wide opacity-0 transition-opacity duration-200 pointer-events-none z-20 whitespace-nowrap">
+        Click or Trigger to interact
+    </div>
+
+    <!-- Floating Status Toast -->
+    <div id="toast-msg" class="fixed top-20 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full zen-panel text-rose-100 text-xs sm:text-sm font-medium opacity-0 transition-all duration-300 pointer-events-none z-30 whitespace-nowrap">
+        Welcome to Kyoto Sanctuary
+    </div>
+
+    <!-- Top Header: Zone Compass, Atmosphere Mood, Sound & VR Glasses Button -->
+    <header class="fixed top-0 left-0 right-0 p-3 sm:p-5 flex flex-wrap items-center justify-between gap-2.5 z-20 pointer-events-none">
+        <!-- Location Compass -->
+        <div class="zen-panel rounded-2xl px-4 py-2.5 pointer-events-auto flex items-center gap-3">
+            <div id="zone-dot" class="w-2.5 h-2.5 rounded-full bg-rose-300 shadow-[0_0_12px_#fda4af] animate-pulse"></div>
+            <div>
+                <div class="flex items-center gap-2">
+                    <h1 class="serif-jp text-rose-50 text-base sm:text-xl font-semibold leading-tight tracking-wide">Kyoto Sanctuary</h1>
+                    <span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-300/15 text-rose-200 border border-rose-200/20">京都禅庭</span>
+                </div>
+                <p id="zone-label" class="text-rose-200/80 text-[11px] font-medium">🍵 Tatami Tea Pavilion</p>
+            </div>
+        </div>
+
+        <!-- Atmosphere Switcher, Audio & WebXR VR Glasses Controls -->
+        <div class="flex flex-wrap items-center gap-2 pointer-events-auto">
+            <!-- Atmosphere / Lighting Presets -->
+            <div class="zen-panel rounded-2xl p-1 flex items-center gap-1">
+                <button id="mood-dawn" class="zen-btn active px-2.5 py-1.5 rounded-xl text-xs text-rose-100 font-medium flex items-center gap-1.5" title="Sakura Pink & Gold Dawn">
+                    <span>🌸</span><span class="hidden md:inline">Sakura Dawn</span>
+                </button>
+                <button id="mood-day" class="zen-btn px-2.5 py-1.5 rounded-xl text-xs text-rose-100 font-medium flex items-center gap-1.5" title="Sunlit Zen Afternoon">
+                    <span>☀️</span><span class="hidden md:inline">Zen Afternoon</span>
+                </button>
+                <button id="mood-twilight" class="zen-btn px-2.5 py-1.5 rounded-xl text-xs text-rose-100 font-medium flex items-center gap-1.5" title="Lantern Glow Twilight">
+                    <span>🏮</span><span class="hidden md:inline">Lantern Twilight</span>
+                </button>
+            </div>
+
+            <!-- Spatial Zen Soundscape Toggle -->
+            <button id="btn-audio" class="zen-panel zen-btn px-3.5 py-2 rounded-2xl text-xs text-rose-50 font-medium flex items-center gap-2" title="Toggle Koto, Bamboo Breeze & Koi Brook Audio">
+                <span id="audio-icon">🔇</span>
+                <span id="audio-text" class="hidden sm:inline">Sound Off</span>
+            </button>
+
+            <!-- Desktop Free-Look Pointer Lock -->
+            <button id="btn-lock" class="zen-panel zen-btn px-3 py-2 rounded-2xl text-xs text-rose-50 font-medium hidden md:flex items-center gap-1.5" title="Lock Cursor for 360° Free Look">
+                <span>👁️</span>
+                <span>Free Look</span>
+            </button>
+
+            <!-- Prominent WebXR VR Glasses Button -->
+            <button id="btn-vr" class="zen-panel zen-btn px-4 py-2 rounded-2xl text-xs text-amber-200 font-semibold border-amber-300/50 bg-gradient-to-r from-rose-500/25 to-amber-500/25 flex items-center gap-2 shadow-lg">
+                <span>🥽</span>
+                <span id="vr-btn-text">Enter VR Glasses</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- Bottom Bar: Teleport / Walk Presets & Controls Hint -->
+    <footer class="fixed bottom-0 left-0 right-0 p-3 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-2.5 z-20 pointer-events-none">
+        <!-- Quick-Walk Locations -->
+        <div class="zen-panel rounded-2xl p-1.5 flex flex-wrap justify-center items-center gap-1 pointer-events-auto">
+            <span class="text-[11px] uppercase tracking-wider text-rose-200/60 px-2 hidden xl:inline">Walk To</span>
+            <button data-view="tatami" class="view-btn zen-btn px-2.5 py-1.5 rounded-xl text-xs text-rose-50 font-medium">🍵 Tatami Room</button>
+            <button data-view="engawa" class="view-btn zen-btn px-2.5 py-1.5 rounded-xl text-xs text-rose-50 font-medium">🪵 Engawa Deck</button>
+            <button data-view="bridge" class="view-btn zen-btn px-2.5 py-1.5 rounded-xl text-xs text-rose-50 font-medium">🌉 Koi Bridge</button>
+            <button data-view="garden" class="view-btn zen-btn px-2.5 py-1.5 rounded-xl text-xs text-rose-50 font-medium">🌸 Sakura Garden</button>
+            <button data-view="bamboo" class="view-btn zen-btn px-2.5 py-1.5 rounded-xl text-xs text-rose-50 font-medium">🎋 Bamboo Grove</button>
+        </div>
+
+        <!-- Real-Human Movement & VR Guide -->
+        <div class="zen-panel rounded-2xl px-4 py-2 text-[11px] text-rose-100/85 hidden lg:flex items-center gap-3.5 pointer-events-auto">
+            <span><strong class="text-rose-300">WASD / Stick</strong> Walk</span>
+            <span><strong class="text-rose-300">Shift</strong> Brisk Walk</span>
+            <span><strong class="text-rose-300">Space</strong> Step/Hop</span>
+            <span><strong class="text-amber-300">VR Trigger</strong> Teleport Arc / Interact</span>
+        </div>
+    </footer>
+
+    <!-- Touch / Mobile Virtual Analog Stick -->
+    <div id="joystick-zone" class="fixed bottom-20 left-5 w-28 h-28 rounded-full zen-panel flex items-center justify-center md:hidden z-20 opacity-85">
+        <div id="joystick-knob" class="w-11 h-11 rounded-full bg-rose-200/45 border border-rose-100/75 shadow-lg pointer-events-none transition-transform duration-75"></div>
+    </div>
+
+    <!-- Welcome Intro Overlay -->
+    <div id="welcome-card" class="fixed inset-0 bg-stone-950/55 backdrop-blur-md flex items-center justify-center p-4 z-40 transition-opacity duration-500">
+        <div class="zen-panel rounded-3xl max-w-xl w-full p-6 sm:p-8 text-center border border-rose-200/25">
+            <div class="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-rose-400/25 to-amber-300/20 border border-rose-300/35 text-3xl mb-4 shadow-inner">
+                ⛩️
+            </div>
+            <h2 class="serif-jp text-3xl sm:text-4xl text-rose-50 font-semibold mb-2">Kyoto Sanctuary VR</h2>
+            <p class="text-rose-100/85 text-sm leading-relaxed mb-6">
+                Step inside a photorealistic Japanese hinoki & tatami tea pavilion at Sakura dawn. Walk out onto the wraparound <em>engawa</em> veranda, slide open shoji paper doors, cross the arched vermilion bridge over a living koi pond, and wander through a tranquil bamboo grove.
+            </p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left text-xs text-rose-100/90 bg-black/30 rounded-2xl p-4 mb-6 border border-white/10">
+                <div>🥽 <span class="text-amber-300 font-medium">VR Glasses Ready</span> 6DoF, Thumbsticks & Teleport</div>
+                <div>🚶 <span class="text-rose-300 font-medium">WASD / Arrows</span> Natural human walking</div>
+                <div>🖱️ <span class="text-rose-300 font-medium">Drag / Free Look</span> 360° panoramic view</div>
+                <div>🎐 <span class="text-rose-300 font-medium">Click / Trigger</span> Shoji doors, bell & lanterns</div>
+            </div>
+            <button id="btn-enter-room" class="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-rose-300 via-pink-200 to-amber-200 hover:from-rose-200 hover:to-amber-100 text-stone-950 font-semibold text-sm shadow-xl shadow-rose-950/40 transition-all cursor-pointer">
+                Step Into Kyoto Sanctuary
+            </button>
+        </div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+
+        /**
+         * ============================================================================
+         * KYOTO SANCTUARY — HYPER-REALISTIC JAPANESE ZEN VILLA & COURTYARD VR WORLD
+         * Features:
+         * - Procedural high-res PBR materials (woven igusa tatami, hinoki cypress,
+         *   yakisugi charred cedar, raked karesansui white gravel, velvet moss,
+         *   shoji rice-paper lattice, ink calligraphy scroll, sakura bark).
+         * - Seamless indoor-to-outdoor walking across Tatami Tea Room, Engawa
+         *   Veranda, Stone Stepping Paths, Arched Taiko Koi Bridge & Bamboo Grove.
+         * - Full WebXR VR Headset Support: 6DoF room-scale, XRControllerModelFactory
+         *   3D controllers, thumbstick locomotion + snap turn, and parabolic laser
+         *   floor teleportation arc.
+         * - Spatial Web Audio Engine: Koto/shakuhachi pentatonic chords, rustling
+         *   bamboo breeze, babbling koi stream, shishi-odoshi bamboo clack, and
+         *   resonant bronze temple singing bowl.
+         * ============================================================================
+         */
+
+        // --- GLOBAL SCENE & ENGINE STATE ---
+        let scene, camera, renderer, clock;
+        let skyDome, sunLight, hemiLight, ambientFillLight, teaRoomLanternLight;
+        let sunDiscMesh, cloudsGroup;
+        let shojiLeftDoor, shojiRightDoor;
+        let shojiOpenState = true;
+        let shojiTargetOffset = 1.65;
+        let shojiCurrentOffset = 1.65;
+
+        let koiPondWaterMesh, bambooFountainArm;
+        let koiFishList = [];
+        let sakuraPetalsPoints, dustMotesPoints, incenseSmokePoints, fireflyPoints;
+        let swayingBamboo = [];
+        let interactiveObjects = [];
+        let toroLanternLights = [];
+        let lanternsLit = true;
+        let worldColliders = []; // { x, z, r }
+        let currentMood = 'dawn';
+
+        // Real-Human Walking & WebXR Player Rig
+        const playerRig = new THREE.Group();
+        const HUMAN_EYE_HEIGHT = 1.65;
+        const HUMAN_RADIUS = 0.34;
+        let velocity = new THREE.Vector3();
+        let verticalVelocity = 0;
+        let isGrounded = true;
+        let yaw = 0.0; // Facing out through open shoji doors toward Koi Pond & Sakura Garden (-Z)
+        let pitch = -0.04;
+        let targetYaw = yaw;
+        let targetPitch = pitch;
+        let walkCycleTimer = 0;
+        let currentZone = 'tatami';
+
+        // Smooth Quick-Walk Glide
+        let glideActive = false;
+        let glideTargetPos = new THREE.Vector3();
+        let glideTargetYaw = 0;
+        let glideTargetPitch = 0;
+
+        // Desktop / Touch Input
+        const keys = { w: false, a: false, s: false, d: false, shift: false };
+        let isDragging = false;
+        let dragMoved = false;
+        let prevPointer = { x: 0, y: 0 };
+        let joystickVector = { x: 0, y: 0 };
+
+        // WebXR Controllers & Parabolic Teleport Arc
+        let controller0, controller1;
+        let controllerGrip0, controllerGrip1;
+        let teleportArcLine, teleportTargetRing;
+        let teleportValid = false;
+        let teleportDestination = new THREE.Vector3();
+        let activeTeleportController = null;
+        let snapTurnCooldown = 0;
+
+        // Gaze / Pointer Raycaster
+        const raycaster = new THREE.Raycaster();
+        const pointerNDC = new THREE.Vector2(0, 0);
+        let hoveredInteractive = null;
+
+        // ============================================================================
+        // SPATIAL JAPANESE ZEN WEB AUDIO ENGINE
+        // ============================================================================
+        const ZenSoundEngine = {
+            ctx: null,
+            isPlaying: false,
+            masterGain: null,
+            indoorGain: null,
+            gardenGain: null,
+            pondGain: null,
+            kotoTimer: null,
+            shishiTimer: null,
+
+            init() {
+                if (this.ctx) return;
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                this.ctx = new AudioCtx();
+
+                this.masterGain = this.ctx.createGain();
+                this.masterGain.gain.value = 0.0;
+                this.masterGain.connect(this.ctx.destination);
+
+                this.indoorGain = this.ctx.createGain();
+                this.indoorGain.gain.value = 0.85;
+                this.indoorGain.connect(this.masterGain);
+
+                this.gardenGain = this.ctx.createGain();
+                this.gardenGain.gain.value = 0.35;
+                this.gardenGain.connect(this.masterGain);
+
+                this.pondGain = this.ctx.createGain();
+                this.pondGain.gain.value = 0.15;
+                this.pondGain.connect(this.masterGain);
+
+                // Generate smooth pink/brown noise buffer for bamboo wind & koi stream
+                const bufferSize = 2 * this.ctx.sampleRate;
+                const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+                const output = noiseBuffer.getChannelData(0);
+                let lastOut = 0.0;
+                for (let i = 0; i < bufferSize; i++) {
+                    const white = Math.random() * 2 - 1;
+                    output[i] = (lastOut + 0.022 * white) / 1.022;
+                    lastOut = output[i];
+                    output[i] *= 2.6;
+                }
+
+                // 1. Rustling Bamboo Leaves in the Dawn Breeze
+                const bambooSrc = this.ctx.createBufferSource();
+                bambooSrc.buffer = noiseBuffer;
+                bambooSrc.loop = true;
+                const bambooFilter = this.ctx.createBiquadFilter();
+                bambooFilter.type = 'bandpass';
+                bambooFilter.frequency.value = 540;
+                bambooFilter.Q.value = 0.9;
+                const bambooGain = this.ctx.createGain();
+                bambooGain.gain.value = 0.24;
+                bambooSrc.connect(bambooFilter);
+                bambooFilter.connect(bambooGain);
+                bambooGain.connect(this.gardenGain);
+                bambooSrc.start(0);
+
+                // 2. Flowing Koi Pond Waterfall & Stream
+                const waterSrc = this.ctx.createBufferSource();
+                waterSrc.buffer = noiseBuffer;
+                waterSrc.loop = true;
+                const waterFilter = this.ctx.createBiquadFilter();
+                waterFilter.type = 'bandpass';
+                waterFilter.frequency.value = 880;
+                waterFilter.Q.value = 1.4;
+                const waterGain = this.ctx.createGain();
+                waterGain.gain.value = 0.42;
+                waterSrc.connect(waterFilter);
+                waterFilter.connect(waterGain);
+                waterGain.connect(this.pondGain);
+                waterSrc.start(0);
+
+                // 3. Japanese Yo / Hirajoshi Pentatonic Koto Plucks (D4, E4, G4, A4, B4, D5)
+                const kotoScale = [293.66, 329.63, 392.00, 440.00, 493.88, 587.33, 659.25];
+                const pluckKoto = () => {
+                    if (!this.isPlaying || !this.ctx) return;
+                    const now = this.ctx.currentTime;
+                    const notesCount = 1 + Math.floor(Math.random() * 2);
+                    for (let n = 0; n < notesCount; n++) {
+                        const t = now + n * 0.42;
+                        const freq = kotoScale[Math.floor(Math.random() * kotoScale.length)];
+
+                        const osc = this.ctx.createOscillator();
+                        const harmonic = this.ctx.createOscillator();
+                        const gain = this.ctx.createGain();
+
+                        osc.type = 'triangle';
+                        osc.frequency.setValueAtTime(freq, t);
+                        // Subtle traditional koto pitch bend on attack
+                        osc.frequency.exponentialRampToValueAtTime(freq * 1.015, t + 0.08);
+                        osc.frequency.exponentialRampToValueAtTime(freq, t + 0.35);
+
+                        harmonic.type = 'sine';
+                        harmonic.frequency.setValueAtTime(freq * 2, t);
+
+                        gain.gain.setValueAtTime(0.0001, t);
+                        gain.gain.exponentialRampToValueAtTime(0.055, t + 0.025);
+                        gain.gain.exponentialRampToValueAtTime(0.0001, t + 3.4);
+
+                        osc.connect(gain);
+                        harmonic.connect(gain);
+                        gain.connect(this.indoorGain);
+
+                        osc.start(t);
+                        harmonic.start(t);
+                        osc.stop(t + 3.5);
+                        harmonic.stop(t + 3.5);
+                    }
+                };
+
+                this.kotoTimer = setInterval(pluckKoto, 3800);
+                pluckKoto();
+            },
+
+            updateSpatialMix(playerPos) {
+                if (!this.ctx || !this.isPlaying) return;
+                const now = this.ctx.currentTime;
+                const outdoorBlend = THREE.MathUtils.clamp((-playerPos.z - 2.8) / 5.5, 0.22, 1.0);
+                const indoorBlend = THREE.MathUtils.clamp(1.0 - (-playerPos.z - 3.5) / 14.0, 0.3, 1.0);
+                const distToPond = Math.hypot(playerPos.x - 0.0, playerPos.z - (-13.5));
+                const pondBlend = THREE.MathUtils.clamp(1.0 - distToPond / 15.0, 0.1, 1.0);
+
+                this.indoorGain.gain.setTargetAtTime(indoorBlend * 0.85, now, 0.35);
+                this.gardenGain.gain.setTargetAtTime(outdoorBlend * 0.95, now, 0.35);
+                this.pondGain.gain.setTargetAtTime(pondBlend * 0.8, now, 0.35);
+            },
+
+            toggle() {
+                if (!this.ctx) this.init();
+                if (this.ctx.state === 'suspended') this.ctx.resume();
+
+                this.isPlaying = !this.isPlaying;
+                const now = this.ctx.currentTime;
+                if (this.isPlaying) {
+                    this.masterGain.gain.cancelScheduledValues(now);
+                    this.masterGain.gain.setTargetAtTime(0.75, now, 0.5);
+                    this.playTempleBowl();
+                } else {
+                    this.masterGain.gain.cancelScheduledValues(now);
+                    this.masterGain.gain.setTargetAtTime(0.0, now, 0.35);
+                }
+                return this.isPlaying;
+            },
+
+            playTempleBowl() {
+                if (!this.ctx) this.init();
+                if (this.ctx.state === 'suspended') this.ctx.resume();
+                const now = this.ctx.currentTime;
+                if (!this.isPlaying) {
+                    this.masterGain.gain.setValueAtTime(0.6, now);
+                }
+                // Deep Buddhist Bronze Singing Bowl Overtones (220Hz, 608Hz, 1140Hz)
+                [220.0, 608.5, 1142.0].forEach((freq, idx) => {
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, now);
+
+                    const peak = idx === 0 ? 0.11 : (idx === 1 ? 0.045 : 0.018);
+                    const decay = idx === 0 ? 5.2 : (idx === 1 ? 3.2 : 1.6);
+
+                    gain.gain.setValueAtTime(0.0001, now);
+                    gain.gain.exponentialRampToValueAtTime(peak, now + 0.03);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, now + decay);
+
+                    osc.connect(gain);
+                    gain.connect(this.masterGain);
+                    osc.start(now);
+                    osc.stop(now + decay + 0.1);
+                });
+            },
+
+            playBambooClack() {
+                if (!this.ctx || !this.isPlaying) return;
+                const now = this.ctx.currentTime;
+                // Hollow resonant bamboo knock (shishi-odoshi)
+                [460, 740].forEach((freq, idx) => {
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(freq, now);
+                    osc.frequency.exponentialRampToValueAtTime(freq * 0.72, now + 0.11);
+
+                    gain.gain.setValueAtTime(0.001, now);
+                    gain.gain.exponentialRampToValueAtTime(idx === 0 ? 0.14 : 0.07, now + 0.008);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+                    osc.connect(gain);
+                    gain.connect(this.pondGain);
+                    osc.start(now);
+                    osc.stop(now + 0.16);
+                });
+            }
+        };
+
+        // ============================================================================
+        // TERRAIN HEIGHTMAP & SEAMLESS WALKABLE ELEVATION (TATAMI -> ENGAWA -> GARDEN -> BRIDGE)
+        // ============================================================================
+        function getCourtyardGroundHeight(x, z) {
+            // Flat stone terrace landing right in front of the engawa steps (x in [-3, 3], z in [-8.5, -5.8])
+            const distToSteps = Math.hypot(x, z - (-6.8));
+            const landingBlend = THREE.MathUtils.smoothstep(distToSteps, 2.2, 6.5);
+
+            // Gentle sculpted Zen moss mounds around the courtyard
+            let h = -0.45
+                + Math.sin(x * 0.14) * Math.cos(z * 0.12) * 0.38
+                + Math.sin(x * 0.28 + z * 0.22) * 0.12;
+
+            // Carve the serene Koi Pond basin centered at (x = 0, z = -13.8)
+            const pondDx = x / 7.8;
+            const pondDz = (z - (-13.8)) / 4.2;
+            const pondDist = Math.hypot(pondDx, pondDz);
+            if (pondDist < 1.25) {
+                const dip = Math.cos(Math.min(pondDist / 1.25, 1.0) * (Math.PI / 2));
+                h -= dip * 0.85;
+            }
+
+            // Gentle raised meditation hill in the far Bamboo & Maple Grove (z < -22)
+            if (z < -20.0) {
+                const hillFactor = THREE.MathUtils.smoothstep(-z, 20.0, 32.0);
+                h += hillFactor * 0.55;
+            }
+
+            return THREE.MathUtils.lerp(-0.45, h, landingBlend);
+        }
+
+        function getWalkableFloorHeight(x, z) {
+            // 1. Inside Tatami Tea Room (x in [-4.5, 4.5], z in [-3.8, 3.8]) -> y = 0.0
+            if (x >= -4.55 && x <= 4.55 && z >= -3.85 && z <= 3.85) {
+                return 0.0;
+            }
+            // 2. Wraparound Hinoki Engawa Veranda (x in [-6.1, 6.1], z in [-5.4, 5.4]) -> y = -0.04
+            if (x >= -6.15 && x <= 6.15 && z >= -5.45 && z <= 5.45) {
+                return -0.04;
+            }
+            // 3. Wide Granite Garden Steps descending from Engawa into Courtyard (x in [-2.0, 2.0], z in [-6.8, -5.4])
+            if (x >= -2.0 && x <= 2.0 && z >= -6.8 && z < -5.4) {
+                const t = (-5.4 - z) / 1.4; // 0 at engawa edge, 1 at garden stone landing
+                return THREE.MathUtils.lerp(-0.04, -0.45, THREE.MathUtils.clamp(t, 0, 1));
+            }
+            // 4. Curved Vermilion & Cedar Taiko Arch Bridge over the Koi Pond (x in [-1.35, 1.35], z in [-18.2, -9.4])
+            if (x >= -1.35 && x <= 1.35 && z >= -18.2 && z <= -9.4) {
+                const bridgeT = (z - (-13.8)) / 4.4; // -1 to +1
+                const arch = Math.cos(bridgeT * (Math.PI / 2)) * 0.72;
+                return -0.42 + arch;
+            }
+            // 5. Sculpted Japanese Courtyard & Bamboo Forest Ground
+            return getCourtyardGroundHeight(x, z);
+        }
+
+        // ============================================================================
+        // HIGH-RESOLUTION PROCEDURAL PBR CANVAS TEXTURES
+        // ============================================================================
+        function createTatamiTexture() {
+            const w = 1024, h = 1024;
+            const diff = document.createElement('canvas');
+            diff.width = w; diff.height = h;
+            const ctx = diff.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = w; bump.height = h;
+            const bCtx = bump.getContext('2d');
+
+            // Woven igusa rush straw base (warm sage-gold)
+            ctx.fillStyle = '#b8ba78';
+            ctx.fillRect(0, 0, w, h);
+            bCtx.fillStyle = '#808080';
+            bCtx.fillRect(0, 0, w, h);
+
+            // Fine horizontal woven rush reeds
+            for (let y = 0; y < h; y += 3) {
+                const shade = (Math.sin(y * 0.7) * 10) + (Math.random() - 0.5) * 8;
+                ctx.fillStyle = `rgb(${182 + shade}, ${185 + shade}, ${118 + shade * 0.7})`;
+                ctx.fillRect(0, y, w, 2);
+
+                bCtx.fillStyle = y % 6 === 0 ? '#a8a8a8' : '#5e5e5e';
+                bCtx.fillRect(0, y, w, 2);
+            }
+
+            // Vertical warp threads
+            ctx.fillStyle = 'rgba(110, 115, 65, 0.16)';
+            for (let x = 0; x < w; x += 8) {
+                ctx.fillRect(x, 0, 1, h);
+            }
+
+            // Traditional dark indigo/forest brocade cloth border (Heri) on left & right edges
+            const borderW = 46;
+            ctx.fillStyle = '#233329';
+            ctx.fillRect(0, 0, borderW, h);
+            ctx.fillRect(w - borderW, 0, borderW, h);
+
+            // Subtle gold diamond motif on brocade border
+            ctx.strokeStyle = 'rgba(212, 175, 95, 0.45)';
+            ctx.lineWidth = 2;
+            for (let y = 16; y < h; y += 32) {
+                [borderW / 2, w - borderW / 2].forEach(bx => {
+                    ctx.beginPath();
+                    ctx.moveTo(bx, y - 8);
+                    ctx.lineTo(bx + 8, y);
+                    ctx.lineTo(bx, y + 8);
+                    ctx.lineTo(bx - 8, y);
+                    ctx.closePath();
+                    ctx.stroke();
+                });
+            }
+
+            const map = new THREE.CanvasTexture(diff);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            return { map, bumpMap };
+        }
+
+        function createHinokiWoodTextures(baseRGB = [212, 172, 124], repeatX = 3, repeatY = 3) {
+            const size = 1024;
+            const canvas = document.createElement('canvas');
+            canvas.width = size; canvas.height = size;
+            const ctx = canvas.getContext('2d');
+
+            const bumpCanvas = document.createElement('canvas');
+            bumpCanvas.width = size; bumpCanvas.height = size;
+            const bCtx = bumpCanvas.getContext('2d');
+
+            ctx.fillStyle = `rgb(${baseRGB[0]}, ${baseRGB[1]}, ${baseRGB[2]})`;
+            ctx.fillRect(0, 0, size, size);
+            bCtx.fillStyle = '#808080';
+            bCtx.fillRect(0, 0, size, size);
+
+            const planks = 8;
+            const pH = size / planks;
+            for (let p = 0; p < planks; p++) {
+                const y0 = p * pH;
+                const tint = (Math.random() - 0.5) * 16;
+                ctx.fillStyle = `rgb(${baseRGB[0] + tint}, ${baseRGB[1] + tint * 0.8}, ${baseRGB[2] + tint * 0.6})`;
+                ctx.fillRect(0, y0, size, pH);
+
+                for (let g = 0; g < 160; g++) {
+                    const gy = y0 + Math.random() * pH;
+                    ctx.strokeStyle = Math.random() > 0.45 ? 'rgba(120, 82, 46, 0.09)' : 'rgba(248, 224, 190, 0.12)';
+                    ctx.lineWidth = 1 + Math.random() * 1.8;
+                    ctx.beginPath();
+                    ctx.moveTo(0, gy);
+                    for (let x = 0; x <= size; x += 64) {
+                        ctx.lineTo(x, gy + Math.sin(x * 0.012 + p) * 2.2);
+                    }
+                    ctx.stroke();
+                }
+
+                ctx.fillStyle = 'rgba(72, 46, 24, 0.55)';
+                ctx.fillRect(0, y0, size, 3);
+                bCtx.fillStyle = '#383838';
+                bCtx.fillRect(0, y0, size, 3);
+            }
+
+            const map = new THREE.CanvasTexture(canvas);
+            map.wrapS = map.wrapT = THREE.RepeatWrapping;
+            map.repeat.set(repeatX, repeatY);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+            bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+            bumpMap.repeat.set(repeatX, repeatY);
+
+            return { map, bumpMap };
+        }
+
+        function createRakedZenGravelTexture() {
+            const size = 1024;
+            const canvas = document.createElement('canvas');
+            canvas.width = size; canvas.height = size;
+            const ctx = canvas.getContext('2d');
+
+            // Pure Kyoto Shirakawa white granite sand base
+            ctx.fillStyle = '#e7e4de';
+            ctx.fillRect(0, 0, size, size);
+
+            // Raked parallel Zen wave grooves
+            for (let y = 0; y < size; y += 16) {
+                const grad = ctx.createLinearGradient(0, y, 0, y + 16);
+                grad.addColorStop(0.0, '#cfcbc2');
+                grad.addColorStop(0.5, '#f5f3ef');
+                grad.addColorStop(1.0, '#c7c2b8');
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, y, size, 16);
+            }
+
+            // Fine mineral granite speckles
+            for (let i = 0; i < 14000; i++) {
+                const x = Math.random() * size;
+                const y = Math.random() * size;
+                ctx.fillStyle = Math.random() > 0.5 ? 'rgba(90, 88, 84, 0.25)' : 'rgba(255, 255, 255, 0.45)';
+                ctx.fillRect(x, y, 2, 2);
+            }
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(6, 6);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.anisotropy = 8;
+            return tex;
+        }
+
+        function createVelvetMossTexture() {
+            const size = 1024;
+            const canvas = document.createElement('canvas');
+            canvas.width = size; canvas.height = size;
+            const ctx = canvas.getContext('2d');
+
+            ctx.fillStyle = '#3e6934';
+            ctx.fillRect(0, 0, size, size);
+
+            const mossShades = ['#4d7d3e', '#2f5427', '#5e9149', '#6d9c52', '#385e2e'];
+            for (let i = 0; i < 12000; i++) {
+                const x = Math.random() * size;
+                const y = Math.random() * size;
+                const r = 1.5 + Math.random() * 9;
+                ctx.fillStyle = mossShades[Math.floor(Math.random() * mossShades.length)];
+                ctx.globalAlpha = 0.35 + Math.random() * 0.45;
+                ctx.beginPath();
+                ctx.arc(x, y, r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Fallen pink sakura petals scattered naturally on the moss
+            ctx.globalAlpha = 0.85;
+            for (let p = 0; p < 340; p++) {
+                const x = Math.random() * size;
+                const y = Math.random() * size;
+                ctx.fillStyle = Math.random() > 0.4 ? '#fbcfe8' : '#f9a8d4';
+                ctx.beginPath();
+                ctx.ellipse(x, y, 3, 1.8, Math.random() * Math.PI, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(16, 16);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            return tex;
+        }
+
+        function createCalligraphyScrollTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512; canvas.height = 1024;
+            const ctx = canvas.getContext('2d');
+
+            // Silk brocade border
+            ctx.fillStyle = '#d6cbb8';
+            ctx.fillRect(0, 0, 512, 1024);
+
+            // Inner handmade washi paper
+            ctx.fillStyle = '#faf6ee';
+            ctx.fillRect(48, 96, 416, 832);
+
+            // Soft ink-wash mountain silhouette (Sumi-e)
+            ctx.fillStyle = 'rgba(45, 48, 52, 0.14)';
+            ctx.beginPath();
+            ctx.moveTo(48, 860);
+            ctx.quadraticCurveTo(190, 680, 310, 790);
+            ctx.quadraticCurveTo(390, 710, 464, 830);
+            ctx.lineTo(464, 928);
+            ctx.lineTo(48, 928);
+            ctx.fill();
+
+            // Expressive Sumi-e Zen Enso Circle & Brush Strokes
+            ctx.strokeStyle = '#1c1917';
+            ctx.lineWidth = 22;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.arc(256, 360, 118, 0.25, Math.PI * 1.92);
+            ctx.stroke();
+
+            // Vertical Kanji-inspired brush strokes ("和敬清寂" — Harmony, Respect, Purity, Tranquility)
+            ctx.lineWidth = 10;
+            [550, 625, 700].forEach((ky, idx) => {
+                ctx.beginPath();
+                ctx.moveTo(215, ky);
+                ctx.lineTo(295, ky - 8);
+                ctx.moveTo(255, ky - 24);
+                ctx.lineTo(252, ky + 28);
+                if (idx === 1) {
+                    ctx.moveTo(222, ky + 18);
+                    ctx.lineTo(288, ky + 15);
+                }
+                ctx.stroke();
+            });
+
+            // Vermilion Hanko Artist Seal Stamp
+            ctx.fillStyle = '#dc2626';
+            ctx.fillRect(340, 760, 42, 42);
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            return tex;
+        }
+
+        function createBambooTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 256; canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+
+            const grad = ctx.createLinearGradient(0, 0, 256, 0);
+            grad.addColorStop(0, '#4a7838');
+            grad.addColorStop(0.5, '#6ca34f');
+            grad.addColorStop(1, '#436e32');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 256, 512);
+
+            // Bamboo culm nodal rings
+            [128, 256, 384, 508].forEach(ny => {
+                ctx.fillStyle = '#2d4d21';
+                ctx.fillRect(0, ny - 4, 256, 5);
+                ctx.fillStyle = 'rgba(225, 245, 200, 0.45)';
+                ctx.fillRect(0, ny + 1, 256, 4);
+            });
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(1, 3);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            return tex;
+        }
+
+        function createStoneLanternTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512; canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#8b8780';
+            ctx.fillRect(0, 0, 512, 512);
+
+            for (let i = 0; i < 8000; i++) {
+                const x = Math.random() * 512;
+                const y = Math.random() * 512;
+                const v = 105 + Math.floor(Math.random() * 65);
+                ctx.fillStyle = `rgb(${v}, ${v - 2}, ${v - 6})`;
+                ctx.fillRect(x, y, 3, 3);
+            }
+            // Soft lichen / moss patina patches
+            ctx.fillStyle = 'rgba(78, 118, 62, 0.28)';
+            for (let m = 0; m < 45; m++) {
+                ctx.beginPath();
+                ctx.arc(Math.random() * 512, Math.random() * 512, 12 + Math.random() * 24, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+            tex.colorSpace = THREE.SRGBColorSpace;
+            return tex;
+        }
+
+        // ============================================================================
+        // INITIALIZE SCENE, CAMERA, RENDERER & WEBXR VR GLASSES
+        // ============================================================================
+        function initScene() {
+            clock = new THREE.Clock();
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xf9d5dc);
+            scene.fog = new THREE.FogExp2(0xf5cfd8, 0.011);
+
+            // Camera & Player Rig (Human eye height 1.65m inside Tatami Room facing Sakura Courtyard)
+            camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.08, 220);
+            playerRig.position.set(0.0, 0.0, 1.9);
+            camera.position.set(0, HUMAN_EYE_HEIGHT, 0);
+            playerRig.add(camera);
+            scene.add(playerRig);
+
+            // WebGL2 Renderer with ACESFilmic Tone Mapping & Soft Shadows
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 1.1;
+            renderer.outputColorSpace = THREE.SRGBColorSpace;
+            renderer.xr.enabled = true;
+            renderer.xr.setReferenceSpaceType('local-floor');
+
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            setupWebXRControllers();
+            buildSkyAndAtmosphere();
+            buildTatamiPavilionAndEngawa();
+            buildTokonomaAndTeaCeremony();
+            buildKyotoCourtyardAndKoiPond();
+            buildSakuraAndBambooGrove();
+            buildParticles();
+
+            setupInputListeners();
+            applyAtmosphereMood('dawn');
+        }
+
+        // ============================================================================
+        // FULL WEBXR VR GLASSES, CONTROLLERS & PARABOLIC TELEPORTATION SETUP
+        // ============================================================================
+        function setupWebXRControllers() {
+            const vrBtn = document.getElementById('btn-vr');
+            const vrBtnText = document.getElementById('vr-btn-text');
+
+            if ('xr' in navigator) {
+                navigator.xr.isSessionSupported('immersive-vr').then((supported) => {
+                    if (supported) {
+                        vrBtnText.textContent = 'Enter VR Glasses';
+                    } else {
+                        vrBtnText.textContent = 'VR Glasses (WebXR)';
+                    }
+                }).catch(() => {});
+            }
+
+            vrBtn.addEventListener('click', async () => {
+                if (!('xr' in navigator)) {
+                    showToast('🥽 WebXR requires a VR headset browser (Quest / Vision / SteamVR)');
+                    return;
+                }
+                try {
+                    if (renderer.xr.isPresenting) {
+                        const session = renderer.xr.getSession();
+                        if (session) await session.end();
+                        return;
+                    }
+                    const supported = await navigator.xr.isSessionSupported('immersive-vr');
+                    if (!supported) {
+                        showToast('🥽 Connect VR glasses & open in headset browser to enter 3D VR');
+                        return;
+                    }
+                    const session = await navigator.xr.requestSession('immersive-vr', {
+                        optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+                    });
+                    renderer.xr.setSession(session);
+                    vrBtnText.textContent = 'Exit VR';
+                    if (!ZenSoundEngine.isPlaying) {
+                        const playing = ZenSoundEngine.toggle();
+                        updateAudioUI(playing);
+                    }
+                    session.addEventListener('end', () => {
+                        vrBtnText.textContent = 'Enter VR Glasses';
+                    });
+                } catch (err) {
+                    showToast('🥽 VR headset not connected — explore in 360° mode!');
+                }
+            });
+
+            // Build 3D VR Hand Controllers & Laser Pointers
+            const controllerModelFactory = new XRControllerModelFactory();
+
+            const buildLaserPointer = () => {
+                const lineGeo = new THREE.BufferGeometry().setFromPoints([
+                    new THREE.Vector3(0, 0, 0),
+                    new THREE.Vector3(0, 0, -4.5)
+                ]);
+                const lineMat = new THREE.LineBasicMaterial({
+                    color: 0xfda4af,
+                    transparent: true,
+                    opacity: 0.78
+                });
+                return new THREE.Line(lineGeo, lineMat);
+            };
+
+            controller0 = renderer.xr.getController(0);
+            controller0.add(buildLaserPointer());
+            playerRig.add(controller0);
+
+            controller1 = renderer.xr.getController(1);
+            controller1.add(buildLaserPointer());
+            playerRig.add(controller1);
+
+            controllerGrip0 = renderer.xr.getControllerGrip(0);
+            controllerGrip0.add(controllerModelFactory.createControllerModel(controllerGrip0));
+            playerRig.add(controllerGrip0);
+
+            controllerGrip1 = renderer.xr.getControllerGrip(1);
+            controllerGrip1.add(controllerModelFactory.createControllerModel(controllerGrip1));
+            playerRig.add(controllerGrip1);
+
+            // Controller Trigger Events: Interact with objects or aim Parabolic Floor Teleport Arc
+            [controller0, controller1].forEach((ctrl) => {
+                ctrl.addEventListener('selectstart', () => {
+                    // Check if controller ray hits an interactive object first
+                    const tempMatrix = new THREE.Matrix4().identity().extractRotation(ctrl.matrixWorld);
+                    const vrRay = new THREE.Raycaster();
+                    vrRay.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
+                    vrRay.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+
+                    const hits = vrRay.intersectObjects(interactiveObjects, true);
+                    if (hits.length > 0 && hits[0].distance < 7.0) {
+                        let target = hits[0].object;
+                        while (target && !target.userData?.interactive) target = target.parent;
+                        if (target && target.userData?.onClick) {
+                            target.userData.onClick();
+                            return;
+                        }
+                    }
+                    // Otherwise activate Parabolic Teleportation Arc
+                    activeTeleportController = ctrl;
+                });
+
+                ctrl.addEventListener('selectend', () => {
+                    if (activeTeleportController === ctrl) {
+                        if (teleportValid) {
+                            playerRig.position.copy(teleportDestination);
+                            resolveWorldCollisions(playerRig.position);
+                            playerRig.position.y = getWalkableFloorHeight(playerRig.position.x, playerRig.position.z);
+                        }
+                        activeTeleportController = null;
+                        teleportArcLine.visible = false;
+                        teleportTargetRing.visible = false;
+                    }
+                });
+            });
+
+            // Parabolic Teleportation Curve & Glowing Sakura Target Ring
+            const arcPoints = [];
+            for (let i = 0; i <= 24; i++) arcPoints.push(new THREE.Vector3());
+            const arcGeo = new THREE.BufferGeometry().setFromPoints(arcPoints);
+            teleportArcLine = new THREE.Line(arcGeo, new THREE.LineBasicMaterial({ color: 0xfde047 }));
+            teleportArcLine.visible = false;
+            teleportArcLine.frustumCulled = false;
+            scene.add(teleportArcLine);
+
+            const ringGeo = new THREE.RingGeometry(0.24, 0.36, 32);
+            ringGeo.rotateX(-Math.PI / 2);
+            teleportTargetRing = new THREE.Mesh(
+                ringGeo,
+                new THREE.MeshBasicMaterial({ color: 0xfde047, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+            );
+            teleportTargetRing.visible = false;
+            scene.add(teleportTargetRing);
+        }
+
+        function updateVRControllersAndTeleport(dt) {
+            if (!renderer.xr.isPresenting) return;
+            const session = renderer.xr.getSession();
+            if (!session) return;
+
+            // 1. Read VR Controller Thumbsticks for Smooth Real-Human Walking & Snap Turning
+            const headQuat = new THREE.Quaternion();
+            camera.getWorldQuaternion(headQuat);
+            const headEuler = new THREE.Euler().setFromQuaternion(headQuat, 'YXZ');
+            const headYaw = headEuler.y;
+
+            const forward = new THREE.Vector3(-Math.sin(headYaw), 0, -Math.cos(headYaw));
+            const right = new THREE.Vector3(Math.cos(headYaw), 0, -Math.sin(headYaw));
+
+            let moveX = 0, moveZ = 0, turnX = 0;
+            for (const source of session.inputSources) {
+                if (!source.gamepad) continue;
+                const axes = source.gamepad.axes;
+                if (source.handedness === 'left' && axes.length >= 4) {
+                    moveX = axes[2];
+                    moveZ = axes[3];
+                } else if (source.handedness === 'right' && axes.length >= 4) {
+                    turnX = axes[2];
+                    if (Math.abs(moveX) < 0.05 && Math.abs(moveZ) < 0.05 && Math.abs(axes[3]) > 0.15) {
+                        moveZ = axes[3];
+                    }
+                }
+            }
+
+            if (Math.abs(moveX) > 0.12 || Math.abs(moveZ) > 0.12) {
+                const walkDir = new THREE.Vector3()
+                    .addScaledVector(forward, -moveZ)
+                    .addScaledVector(right, moveX);
+                if (walkDir.lengthSq() > 1) walkDir.normalize();
+                playerRig.position.addScaledVector(walkDir, 2.8 * dt);
+                resolveWorldCollisions(playerRig.position);
+            }
+
+            // Smooth / Comfort Snap Turn on Right Thumbstick
+            snapTurnCooldown = Math.max(0, snapTurnCooldown - dt);
+            if (Math.abs(turnX) > 0.65 && snapTurnCooldown === 0) {
+                playerRig.rotation.y -= Math.sign(turnX) * (Math.PI / 6);
+                snapTurnCooldown = 0.28;
+            }
+
+            // Keep playerRig smoothly grounded on tatami, engawa, stone steps & arched koi bridge
+            const groundY = getWalkableFloorHeight(playerRig.position.x, playerRig.position.z);
+            playerRig.position.y += (groundY - playerRig.position.y) * 14 * dt;
+
+            // 2. Update Parabolic Floor Teleport Arc when Trigger is held
+            if (activeTeleportController) {
+                const origin = new THREE.Vector3().setFromMatrixPosition(activeTeleportController.matrixWorld);
+                const rotMat = new THREE.Matrix4().extractRotation(activeTeleportController.matrixWorld);
+                const dir = new THREE.Vector3(0, 0, -1).applyMatrix4(rotMat).normalize();
+
+                const v0 = dir.clone().multiplyScalar(8.5);
+                const g = -9.8;
+                const posAttr = teleportArcLine.geometry.attributes.position;
+                teleportValid = false;
+
+                for (let i = 0; i <= 24; i++) {
+                    const t = i * 0.065;
+                    const px = origin.x + v0.x * t;
+                    const py = origin.y + v0.y * t + 0.5 * g * t * t;
+                    const pz = origin.z + v0.z * t;
+                    posAttr.setXYZ(i, px, py, pz);
+
+                    const floorH = getWalkableFloorHeight(px, pz);
+                    // Exclude deep water pond except on the arched bridge
+                    const inDeepPond = Math.hypot(px / 7.2, (pz - (-13.8)) / 3.8) < 1.0 && !(px >= -1.35 && px <= 1.35);
+
+                    if (py <= floorH && !inDeepPond && Math.abs(px) < 34 && pz > -34 && pz < 4.5) {
+                        teleportValid = true;
+                        teleportDestination.set(px, floorH, pz);
+                        for (let j = i; j <= 24; j++) posAttr.setXYZ(j, px, floorH + 0.02, pz);
+                        break;
+                    }
+                }
+                posAttr.needsUpdate = true;
+                teleportArcLine.visible = true;
+                if (teleportValid) {
+                    teleportTargetRing.position.set(teleportDestination.x, teleportDestination.y + 0.03, teleportDestination.z);
+                    teleportTargetRing.visible = true;
+                } else {
+                    teleportTargetRing.visible = false;
+                }
+            }
+        }
+
+        // ============================================================================
+        // KYOTO SKY DOME SHADER, SAKURA DAWN SUNLIGHT & DISTANT MOUNTAINS
+        // ============================================================================
+        function buildSkyAndAtmosphere() {
+            const skyGeo = new THREE.SphereGeometry(180, 32, 24);
+            const skyMat = new THREE.ShaderMaterial({
+                side: THREE.BackSide,
+                depthWrite: false,
+                uniforms: {
+                    topColor: { value: new THREE.Color(0x5c7cfa) },
+                    midColor: { value: new THREE.Color(0xf9a8d4) },
+                    horizonColor: { value: new THREE.Color(0xfde68a) }
+                },
+                vertexShader: `
+                    varying vec3 vWorldPos;
+                    void main() {
+                        vec4 wp = modelMatrix * vec4(position, 1.0);
+                        vWorldPos = wp.xyz;
+                        gl_Position = projectionMatrix * viewMatrix * wp;
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 topColor;
+                    uniform vec3 midColor;
+                    uniform vec3 horizonColor;
+                    varying vec3 vWorldPos;
+                    void main() {
+                        float h = clamp(normalize(vWorldPos).y, 0.0, 1.0);
+                        vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.28, h));
+                        col = mix(col, topColor, smoothstep(0.25, 0.85, h));
+                        gl_FragColor = vec4(col, 1.0);
+                    }
+                `
+            });
+            skyDome = new THREE.Mesh(skyGeo, skyMat);
+            scene.add(skyDome);
+
+            sunDiscMesh = new THREE.Mesh(
+                new THREE.CircleGeometry(8.5, 32),
+                new THREE.MeshBasicMaterial({ color: 0xfff7ed, fog: false })
+            );
+            sunDiscMesh.position.set(28, 22, -98);
+            sunDiscMesh.lookAt(0, 2, 0);
+            scene.add(sunDiscMesh);
+
+            hemiLight = new THREE.HemisphereLight(0xffe4ec, 0x5f7a52, 0.95);
+            scene.add(hemiLight);
+
+            ambientFillLight = new THREE.AmbientLight(0xffe8ee, 0.36);
+            scene.add(ambientFillLight);
+
+            sunLight = new THREE.DirectionalLight(0xffd2b3, 2.3);
+            sunLight.position.set(18, 16, -26);
+            sunLight.castShadow = true;
+            sunLight.shadow.mapSize.width = 2048;
+            sunLight.shadow.mapSize.height = 2048;
+            sunLight.shadow.camera.near = 2;
+            sunLight.shadow.camera.far = 90;
+            const d = 26;
+            sunLight.shadow.camera.left = -d;
+            sunLight.shadow.camera.right = d;
+            sunLight.shadow.camera.top = d;
+            sunLight.shadow.camera.bottom = -d;
+            sunLight.shadow.bias = -0.0005;
+            sunLight.shadow.normalBias = 0.025;
+            scene.add(sunLight);
+
+            // Distant Higashiyama Kyoto Mountain Ridges
+            const mtColors = [0x8e7c96, 0x796a85, 0x9e8ba3];
+            [
+                { x: -52, z: -108, r: 38, h: 25 },
+                { x: 5,   z: -118, r: 46, h: 32 },
+                { x: 58,  z: -106, r: 36, h: 24 }
+            ].forEach((m, idx) => {
+                const peak = new THREE.Mesh(
+                    new THREE.ConeGeometry(m.r, m.h, 9),
+                    new THREE.MeshStandardMaterial({ color: mtColors[idx], roughness: 0.95 })
+                );
+                peak.position.set(m.x, m.h / 2 - 3.5, m.z);
+                scene.add(peak);
+            });
+
+            // Soft Rose-Tinted Dawn Clouds
+            cloudsGroup = new THREE.Group();
+            const cloudMat = new THREE.MeshStandardMaterial({
+                color: 0xfff1f5,
+                emissive: 0xf9a8d4,
+                emissiveIntensity: 0.25,
+                roughness: 0.95,
+                transparent: true,
+                opacity: 0.82
+            });
+            for (let c = 0; c < 10; c++) {
+                const cluster = new THREE.Group();
+                for (let p = 0; p < 4; p++) {
+                    const puff = new THREE.Mesh(new THREE.SphereGeometry(2.2 + Math.random() * 1.5, 12, 10), cloudMat);
+                    puff.scale.set(2.0, 0.45, 1.1);
+                    puff.position.set(p * 2.4, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 1.2);
+                    cluster.add(puff);
+                }
+                cluster.position.set(-60 + c * 13, 20 + (c % 3) * 3.0, -78 - (c % 2) * 12);
+                cloudsGroup.add(cluster);
+            }
+            scene.add(cloudsGroup);
+        }
+
+        // ============================================================================
+        // TATAMI TEA PAVILION, SHOJI SLIDING PAPER DOORS & ENGAWA VERANDA
+        // ============================================================================
+        function buildTatamiPavilionAndEngawa() {
+            const pavilionGroup = new THREE.Group();
+            const tatamiTex = createTatamiTexture();
+            const hinokiTex = createHinokiWoodTextures([214, 174, 126], 4, 4);
+            const yakisugiMat = new THREE.MeshStandardMaterial({ color: 0x2b211b, roughness: 0.58, metalness: 0.08 });
+            const hinokiMat = new THREE.MeshStandardMaterial({
+                map: hinokiTex.map,
+                bumpMap: hinokiTex.bumpMap,
+                bumpScale: 0.015,
+                roughness: 0.44
+            });
+            const plasterMat = new THREE.MeshStandardMaterial({ color: 0xf4eee1, roughness: 0.88 });
+
+            // 1. Authentic 8-Mat Tatami Room Floor (9.0m x 7.6m)
+            const tatamiMat = new THREE.MeshStandardMaterial({
+                map: tatamiTex.map,
+                bumpMap: tatamiTex.bumpMap,
+                bumpScale: 0.02,
+                roughness: 0.82
+            });
+
+            // Arrange realistic interlocking tatami mats
+            const matConfigs = [
+                { x: -2.25, z: -1.9, w: 4.48, d: 1.88, rot: 0 },
+                { x: -2.25, z: 0.0,  w: 4.48, d: 1.88, rot: 0 },
+                { x: -2.25, z: 1.9,  w: 4.48, d: 1.88, rot: 0 },
+                { x: 2.25,  z: -1.9, w: 4.48, d: 1.88, rot: 0 },
+                { x: 2.25,  z: 0.0,  w: 4.48, d: 1.88, rot: 0 },
+                { x: 2.25,  z: 1.9,  w: 4.48, d: 1.88, rot: 0 },
+                { x: -2.25, z: 3.32, w: 4.48, d: 0.94, rot: 0 },
+                { x: 2.25,  z: 3.32, w: 4.48, d: 0.94, rot: 0 },
+                { x: -2.25, z: -3.32, w: 4.48, d: 0.94, rot: 0 },
+                { x: 2.25,  z: -3.32, w: 4.48, d: 0.94, rot: 0 }
+            ];
+            matConfigs.forEach(m => {
+                const matMesh = new THREE.Mesh(new THREE.BoxGeometry(m.w, 0.06, m.d), tatamiMat);
+                matMesh.position.set(m.x, -0.03, m.z);
+                matMesh.receiveShadow = true;
+                pavilionGroup.add(matMesh);
+            });
+
+            // 2. Wraparound Polished Hinoki Engawa Veranda (12.2m x 10.8m at y = -0.04)
+            const engawaFloor = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.16, 10.8), hinokiMat);
+            engawaFloor.position.set(0, -0.12, 0);
+            engawaFloor.receiveShadow = true;
+            engawaFloor.castShadow = true;
+            pavilionGroup.add(engawaFloor);
+
+            // Stone Foundation Under-structure (Tsuka-ishi)
+            const stoneSub = new THREE.Mesh(
+                new THREE.BoxGeometry(11.8, 0.45, 10.4),
+                new THREE.MeshStandardMaterial({ color: 0x3f3b37, roughness: 0.9 })
+            );
+            stoneSub.position.set(0, -0.38, 0);
+            pavilionGroup.add(stoneSub);
+
+            // Wide Carved Granite Steps from Engawa down to Sakura Courtyard (x: -2.0 to 2.0, z: -5.4 to -6.8)
+            const graniteMat = new THREE.MeshStandardMaterial({ map: createStoneLanternTexture(), roughness: 0.78 });
+            for (let s = 0; s < 3; s++) {
+                const t = (s + 0.5) / 3;
+                const stepZ = -5.4 - t * 1.4;
+                const stepY = THREE.MathUtils.lerp(-0.08, -0.42, t);
+                const step = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.14, 0.52), graniteMat);
+                step.position.set(0, stepY, stepZ);
+                step.castShadow = true;
+                step.receiveShadow = true;
+                pavilionGroup.add(step);
+            }
+
+            // 3. Yakisugi Charred Cedar Pillars & Coffered Hinoki Ceiling
+            const pillarPositions = [
+                [-4.5, -3.8], [0.0, -3.8], [4.5, -3.8],
+                [-4.5, 0.0],  [4.5, 0.0],
+                [-4.5, 3.8],  [4.5, 3.8],
+                [-5.9, -5.2], [5.9, -5.2], [-5.9, 5.2], [5.9, 5.2]
+            ];
+            pillarPositions.forEach(([px, pz]) => {
+                const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.65, 0.18), yakisugiMat);
+                pillar.position.set(px, 1.8, pz);
+                pillar.castShadow = true;
+                pillar.receiveShadow = true;
+                pavilionGroup.add(pillar);
+            });
+
+            // Coffered Hinoki Ceiling & Sloped Kawara Clay Tile Roof Overhang
+            const ceiling = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.15, 7.8), hinokiMat);
+            ceiling.position.set(0, 3.55, 0);
+            pavilionGroup.add(ceiling);
+
+            for (let bz = -3.8; bz <= 3.8; bz += 1.9) {
+                const beam = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.16, 0.16), yakisugiMat);
+                beam.position.set(0, 3.44, bz);
+                beam.castShadow = true;
+                pavilionGroup.add(beam);
+            }
+
+            const roofBase = new THREE.Mesh(
+                new THREE.BoxGeometry(13.6, 0.28, 12.2),
+                new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.65 })
+            );
+            roofBase.position.set(0, 3.74, 0);
+            roofBase.castShadow = true;
+            pavilionGroup.add(roofBase);
+
+            // 4. Back & Side Traditional Washi/Plaster Walls with Shoji Lattice Windows
+            const backWall = new THREE.Mesh(new THREE.BoxGeometry(9.1, 3.55, 0.18), plasterMat);
+            backWall.position.set(0, 1.77, 3.8);
+            backWall.receiveShadow = true;
+            backWall.castShadow = true;
+            pavilionGroup.add(backWall);
+
+            // Left & Right Walls with Translucent Glowing Shoji Rice-Paper Windows
+            const washiPaperMat = new THREE.MeshPhysicalMaterial({
+                color: 0xfffaf0,
+                emissive: 0xffd6a5,
+                emissiveIntensity: 0.35,
+                roughness: 0.9,
+                transparent: true,
+                opacity: 0.88
+            });
+
+            [-4.5, 4.5].forEach(wx => {
+                // Lower Wainscot Wood Panel
+                const lowerWall = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.95, 7.6), hinokiMat);
+                lowerWall.position.set(wx, 0.47, 0);
+                lowerWall.castShadow = true;
+                pavilionGroup.add(lowerWall);
+
+                // Translucent Shoji Paper Window Strip
+                const shojiWindow = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.45, 7.4), washiPaperMat);
+                shojiWindow.position.set(wx, 2.18, 0);
+                pavilionGroup.add(shojiWindow);
+
+                // Kumiko Cedar Lattice Bars
+                for (let lz = -3.4; lz <= 3.4; lz += 0.68) {
+                    const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.45, 0.03), yakisugiMat);
+                    vBar.position.set(wx, 2.18, lz);
+                    pavilionGroup.add(vBar);
+                }
+                [1.4, 2.0, 2.6, 3.2].forEach(ly => {
+                    const hBar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 7.4), yakisugiMat);
+                    hBar.position.set(wx, ly, 0);
+                    pavilionGroup.add(hBar);
+                });
+            });
+
+            // 5. Interactive Sliding Shoji Garden Doors (-Z Facing the Koi Pond & Sakura Trees!)
+            const buildShojiSlidingPanel = () => {
+                const panel = new THREE.Group();
+                const w = 2.25, h = 3.38;
+                // Outer cedar frame
+                const top = new THREE.Mesh(new THREE.BoxGeometry(w, 0.09, 0.07), yakisugiMat);
+                top.position.y = h - 0.045;
+                const bot = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, 0.07), yakisugiMat);
+                bot.position.y = 0.07;
+                const left = new THREE.Mesh(new THREE.BoxGeometry(0.08, h, 0.07), yakisugiMat);
+                left.position.set(-w / 2 + 0.04, h / 2, 0);
+                const right = new THREE.Mesh(new THREE.BoxGeometry(0.08, h, 0.07), yakisugiMat);
+                right.position.set(w / 2 - 0.04, h / 2, 0);
+                panel.add(top, bot, left, right);
+
+                // Translucent Washi Paper Sheet
+                const paper = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.14, h - 0.2), washiPaperMat);
+                paper.position.y = h / 2;
+                panel.add(paper);
+
+                // Delicate Kumiko Wooden Grid
+                for (let gx = -0.7; gx <= 0.7; gx += 0.46) {
+                    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.022, h - 0.2, 0.03), yakisugiMat);
+                    bar.position.set(gx, h / 2, 0);
+                    panel.add(bar);
+                }
+                for (let gy = 0.55; gy <= 3.0; gy += 0.48) {
+                    const bar = new THREE.Mesh(new THREE.BoxGeometry(w - 0.14, 0.022, 0.03), yakisugiMat);
+                    bar.position.set(0, gy, 0);
+                    panel.add(bar);
+                }
+                return panel;
+            };
+
+            // Outer Fixed Shoji Panels
+            const fixedLeft = buildShojiSlidingPanel();
+            fixedLeft.position.set(-3.35, 0, -3.8);
+            pavilionGroup.add(fixedLeft);
+
+            const fixedRight = buildShojiSlidingPanel();
+            fixedRight.position.set(3.35, 0, -3.8);
+            pavilionGroup.add(fixedRight);
+
+            // Center Interactive Sliding Shoji Doors (Open by default so you can walk straight out!)
+            shojiLeftDoor = buildShojiSlidingPanel();
+            shojiLeftDoor.position.set(-1.12 - shojiCurrentOffset, 0, -3.73);
+            shojiLeftDoor.userData = {
+                interactive: true,
+                label: 'Shoji Rice-Paper Door — Click/Trigger to slide open or close',
+                onClick: toggleShojiDoors
+            };
+            interactiveObjects.push(shojiLeftDoor);
+            pavilionGroup.add(shojiLeftDoor);
+
+            shojiRightDoor = buildShojiSlidingPanel();
+            shojiRightDoor.position.set(1.12 + shojiCurrentOffset, 0, -3.73);
+            shojiRightDoor.userData = {
+                interactive: true,
+                label: 'Shoji Rice-Paper Door — Click/Trigger to slide open or close',
+                onClick: toggleShojiDoors
+            };
+            interactiveObjects.push(shojiRightDoor);
+            pavilionGroup.add(shojiRightDoor);
+
+            // Hanging Washi Paper Andon Lantern in the Tea Room
+            const andonGroup = new THREE.Group();
+            const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.9, 8), yakisugiMat);
+            cord.position.y = 3.1;
+            andonGroup.add(cord);
+
+            const andonShade = new THREE.Mesh(
+                new THREE.BoxGeometry(0.42, 0.52, 0.42),
+                new THREE.MeshStandardMaterial({
+                    color: 0xfff8eb,
+                    emissive: 0xffb76b,
+                    emissiveIntensity: 0.95,
+                    roughness: 0.85
+                })
+            );
+            andonShade.position.y = 2.48;
+            andonGroup.add(andonShade);
+
+            teaRoomLanternLight = new THREE.PointLight(0xffbe73, 1.35, 9.5, 1.5);
+            teaRoomLanternLight.position.set(0, 2.45, 0);
+            andonGroup.add(teaRoomLanternLight);
+            pavilionGroup.add(andonGroup);
+
+            scene.add(pavilionGroup);
+        }
+
+        function toggleShojiDoors() {
+            shojiOpenState = !shojiOpenState;
+            shojiTargetOffset = shojiOpenState ? 1.65 : 0.0;
+            showToast(shojiOpenState ? '🚪 Sliding Shoji doors open to the Sakura garden' : '🚪 Sliding Shoji doors closed for quiet tea meditation');
+        }
+
+        // ============================================================================
+        // TOKONOMA ALCOVE, CHABUDAI TEA TABLE, TETSUBIN & BRONZE SINGING BOWL
+        // ============================================================================
+        function buildTokonomaAndTeaCeremony() {
+            const rosewoodMat = new THREE.MeshStandardMaterial({ color: 0x3b1d14, roughness: 0.24, metalness: 0.12 });
+            const silkCushionMat = new THREE.MeshStandardMaterial({ color: 0x6b2737, roughness: 0.78 });
+            const goldCushionMat = new THREE.MeshStandardMaterial({ color: 0x9c6f34, roughness: 0.78 });
+
+            // 1. Tokonoma Sacred Alcove on Back Wall (x = -2.1, z = 3.55)
+            const tokonoma = new THREE.Group();
+            const tokonomaPlatform = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 0.65), rosewoodMat);
+            tokonomaPlatform.position.y = 0.06;
+            tokonomaPlatform.castShadow = true;
+            tokonomaPlatform.receiveShadow = true;
+            tokonoma.add(tokonomaPlatform);
+
+            // Hanging Kakemono Calligraphy Scroll
+            const scrollMesh = new THREE.Mesh(
+                new THREE.PlaneGeometry(0.88, 1.76),
+                new THREE.MeshStandardMaterial({ map: createCalligraphyScrollTexture(), roughness: 0.82 })
+            );
+            scrollMesh.position.set(0, 1.95, 0.14);
+            scrollMesh.rotation.y = Math.PI;
+            tokonoma.add(scrollMesh);
+
+            // Ikebana Ceramic Vase & Blooming Sakura Branch
+            const vaseMat = new THREE.MeshPhysicalMaterial({ color: 0x263832, roughness: 0.2, clearcoat: 0.8 });
+            const vase = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.28, 20), vaseMat);
+            vase.position.set(0.55, 0.26, -0.05);
+            vase.castShadow = true;
+            tokonoma.add(vase);
+
+            const branchMat = new THREE.MeshStandardMaterial({ color: 0x4a3222, roughness: 0.8 });
+            const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.022, 0.65, 8), branchMat);
+            branch.position.set(0.52, 0.56, -0.05);
+            branch.rotation.z = 0.28;
+            tokonoma.add(branch);
+
+            const blossomMat = new THREE.MeshStandardMaterial({ color: 0xfbcfe8, emissive: 0xf472b6, emissiveIntensity: 0.15 });
+            for (let b = 0; b < 14; b++) {
+                const petal = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), blossomMat);
+                petal.position.set(
+                    0.42 + Math.sin(b * 1.3) * 0.14,
+                    0.48 + b * 0.032,
+                    -0.05 + Math.cos(b * 1.7) * 0.12
+                );
+                tokonoma.add(petal);
+            }
+
+            // Interactive Bronze Temple Singing Bowl on Tokonoma Platform
+            const bowlGroup = new THREE.Group();
+            const bronzeMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.88, roughness: 0.22 });
+            const bowlMesh = new THREE.Mesh(
+                new THREE.SphereGeometry(0.14, 24, 16, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.55),
+                bronzeMat
+            );
+            bowlMesh.position.y = 0.14;
+            bowlGroup.add(bowlMesh);
+
+            const striker = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.24, 10), rosewoodMat);
+            striker.rotation.z = Math.PI / 2.2;
+            striker.position.set(0.16, 0.04, 0.05);
+            bowlGroup.add(striker);
+
+            bowlGroup.position.set(-0.55, 0.12, -0.05);
+            bowlGroup.userData = {
+                interactive: true,
+                label: 'Bronze Temple Singing Bowl — Click/Trigger for harmonic resonance',
+                onClick: () => {
+                    ZenSoundEngine.playTempleBowl();
+                    showToast('🔔 Deep bronze singing bowl resonance fills the pavilion...');
+                }
+            };
+            interactiveObjects.push(bowlGroup);
+            tokonoma.add(bowlGroup);
+
+            tokonoma.position.set(-2.1, 0, 3.45);
+            scene.add(tokonoma);
+
+            // 2. Low Lacquered Rosewood Chabudai Tea Table & Matcha Set (Center of Tatami Room)
+            const teaSetGroup = new THREE.Group();
+            const tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.055, 1.05), rosewoodMat);
+            tableTop.position.y = 0.34;
+            tableTop.castShadow = true;
+            tableTop.receiveShadow = true;
+            teaSetGroup.add(tableTop);
+
+            [[-0.72, -0.42], [0.72, -0.42], [-0.72, 0.42], [0.72, 0.42]].forEach(([lx, lz]) => {
+                const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34, 0.07), rosewoodMat);
+                leg.position.set(lx, 0.17, lz);
+                leg.castShadow = true;
+                teaSetGroup.add(leg);
+            });
+
+            // Cast-Iron Tetsubin Teapot
+            const tetsubinMat = new THREE.MeshStandardMaterial({ color: 0x1f2226, roughness: 0.48, metalness: 0.65 });
+            const potBody = new THREE.Mesh(new THREE.SphereGeometry(0.11, 20, 14), tetsubinMat);
+            potBody.scale.set(1.15, 0.78, 1.15);
+            potBody.position.set(-0.18, 0.44, -0.05);
+            potBody.castShadow = true;
+            teaSetGroup.add(potBody);
+
+            const handle = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.01, 8, 20, Math.PI), tetsubinMat);
+            handle.position.set(-0.18, 0.51, -0.05);
+            teaSetGroup.add(handle);
+
+            // Interactive Ceramic Matcha Tea Bowls (Chawan)
+            const matchaBowlGroup = new THREE.Group();
+            const chawanMat = new THREE.MeshPhysicalMaterial({ color: 0xebe3d5, roughness: 0.3, clearcoat: 0.5 });
+            const matchaGreenMat = new THREE.MeshStandardMaterial({ color: 0x4d8c3a, roughness: 0.2 });
+
+            [
+                { x: 0.22, z: -0.18 },
+                { x: 0.28, z: 0.18 }
+            ].forEach(pos => {
+                const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.048, 0.085, 20), chawanMat);
+                cup.position.set(pos.x, 0.41, pos.z);
+                cup.castShadow = true;
+                matchaBowlGroup.add(cup);
+
+                const tea = new THREE.Mesh(new THREE.CircleGeometry(0.06, 18), matchaGreenMat);
+                tea.rotation.x = -Math.PI / 2;
+                tea.position.set(pos.x, 0.445, pos.z);
+                matchaBowlGroup.add(tea);
+            });
+
+            matchaBowlGroup.userData = {
+                interactive: true,
+                label: 'Ceremonial Uji Matcha — Click/Trigger to enjoy warm tea',
+                onClick: () => {
+                    ZenSoundEngine.playTempleBowl();
+                    showToast('🍵 Sipping ceremonial Uji matcha overlooking the koi pond...');
+                }
+            };
+            interactiveObjects.push(matchaBowlGroup);
+            teaSetGroup.add(matchaBowlGroup);
+
+            // Silk Zabuton Floor Cushions around the Chabudai
+            [
+                { x: 0, z: 0.85, mat: silkCushionMat },
+                { x: 0, z: -0.85, mat: goldCushionMat },
+                { x: -1.15, z: 0, mat: goldCushionMat },
+                { x: 1.15, z: 0, mat: silkCushionMat }
+            ].forEach(c => {
+                const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.08, 0.62), c.mat);
+                cushion.position.set(c.x, 0.04, c.z);
+                cushion.castShadow = true;
+                cushion.receiveShadow = true;
+                teaSetGroup.add(cushion);
+            });
+
+            teaSetGroup.position.set(0.3, 0, -0.2);
+            scene.add(teaSetGroup);
+        }
+
+        // ============================================================================
+        // OUTDOOR KYOTO COURTYARD: RAKED GRAVEL, KOI POND, TAIKO BRIDGE & SHISHI-ODOSHI
+        // ============================================================================
+        function buildKyotoCourtyardAndKoiPond() {
+            const courtyardGroup = new THREE.Group();
+            const mossTex = createVelvetMossTexture();
+            const rakedGravelTex = createRakedZenGravelTexture();
+            const stoneTex = createStoneLanternTexture();
+            const bambooTex = createBambooTexture();
+
+            // 1. Sculpted Velvet Moss Courtyard Terrain Mesh
+            const groundGeo = new THREE.PlaneGeometry(110, 110, 110, 110);
+            groundGeo.rotateX(-Math.PI / 2);
+            const gPos = groundGeo.attributes.position;
+            for (let i = 0; i < gPos.count; i++) {
+                const gx = gPos.getX(i);
+                const gz = gPos.getZ(i);
+                gPos.setY(i, getCourtyardGroundHeight(gx, gz));
+            }
+            groundGeo.computeVertexNormals();
+
+            const mossMat = new THREE.MeshStandardMaterial({
+                map: mossTex,
+                roughness: 0.92,
+                metalness: 0.02
+            });
+            const groundMesh = new THREE.Mesh(groundGeo, mossMat);
+            groundMesh.receiveShadow = true;
+            courtyardGroup.add(groundMesh);
+
+            // 2. Karesansui Raked White Gravel Zen Rock Gardens (Left & Right of Pavilion)
+            const gravelMat = new THREE.MeshStandardMaterial({
+                map: rakedGravelTex,
+                bumpMap: rakedGravelTex,
+                bumpScale: 0.018,
+                roughness: 0.88
+            });
+            const stoneMat = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.84 });
+
+            [
+                { x: -10.5, z: -7.5, w: 6.8, d: 9.5 },
+                { x: 10.5,  z: -7.5, w: 6.8, d: 9.5 }
+            ].forEach((zone, zIdx) => {
+                const gy = getCourtyardGroundHeight(zone.x, zone.z);
+                const bed = new THREE.Mesh(new THREE.BoxGeometry(zone.w, 0.08, zone.d), gravelMat);
+                bed.position.set(zone.x, gy + 0.05, zone.z);
+                bed.receiveShadow = true;
+                courtyardGroup.add(bed);
+
+                // Sculptural Zen Garden Boulders (Iwakura)
+                [
+                    { dx: -0.9, dz: -1.4, s: [0.95, 1.35, 0.85] },
+                    { dx: 0.8,  dz: 0.9,  s: [0.75, 0.65, 0.82] },
+                    { dx: -0.2, dz: 1.8,  s: [0.55, 0.45, 0.6] }
+                ].forEach(rock => {
+                    const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(0.65, 1), stoneMat);
+                    boulder.scale.set(...rock.s);
+                    boulder.position.set(zone.x + rock.dx, gy + 0.35, zone.z + rock.dz);
+                    boulder.castShadow = true;
+                    boulder.receiveShadow = true;
+                    courtyardGroup.add(boulder);
+                    worldColliders.push({ x: zone.x + rock.dx, z: zone.z + rock.dz, r: 0.65 });
+                });
+            });
+
+            // 3. Reflective Koi Pond (Centered at x = 0, z = -13.8)
+            const pondGeo = new THREE.CircleGeometry(1.0, 48);
+            pondGeo.rotateX(-Math.PI / 2);
+            pondGeo.scale(7.6, 1.0, 4.1);
+
+            const pondWaterMat = new THREE.MeshPhysicalMaterial({
+                color: 0x3b8ea5,
+                emissive: 0x16425b,
+                emissiveIntensity: 0.22,
+                roughness: 0.06,
+                metalness: 0.72,
+                transparent: true,
+                opacity: 0.88,
+                clearcoat: 1.0
+            });
+            koiPondWaterMesh = new THREE.Mesh(pondGeo, pondWaterMat);
+            koiPondWaterMesh.position.set(0, -0.68, -13.8);
+            courtyardGroup.add(koiPondWaterMesh);
+
+            // Pond Perimeter Natural River Boulders
+            for (let b = 0; b < 32; b++) {
+                const ang = (b / 32) * Math.PI * 2;
+                const bx = Math.cos(ang) * 7.65;
+                const bz = -13.8 + Math.sin(ang) * 4.15;
+                if (Math.abs(bx) < 1.55) continue; // Leave bridge landings clear
+                const by = getCourtyardGroundHeight(bx, bz);
+                const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.45 + (b % 3) * 0.14, 1), stoneMat);
+                rock.scale.set(1.3, 0.72, 1.1);
+                rock.position.set(bx, by + 0.08, bz);
+                rock.rotation.set(Math.random(), Math.random(), Math.random());
+                rock.castShadow = true;
+                rock.receiveShadow = true;
+                courtyardGroup.add(rock);
+            }
+
+            // Animated Swimming Nishikigoi (Koi Fish) & Floating Water Lilies
+            const koiColors = [0xf97316, 0xffffff, 0xef4444, 0xfbbf24];
+            for (let k = 0; k < 10; k++) {
+                const koiGroup = new THREE.Group();
+                const bodyMat = new THREE.MeshStandardMaterial({
+                    color: koiColors[k % koiColors.length],
+                    roughness: 0.28
+                });
+                const body = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.38, 10), bodyMat);
+                body.rotation.x = Math.PI / 2;
+                koiGroup.add(body);
+
+                const tail = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.16), bodyMat);
+                tail.position.z = -0.22;
+                koiGroup.add(tail);
+
+                const orbitRx = 2.2 + (k % 4) * 1.15;
+                const orbitRz = 1.2 + (k % 3) * 0.75;
+                const phase = (k / 10) * Math.PI * 2;
+                koiGroup.position.set(Math.cos(phase) * orbitRx, -0.74, -13.8 + Math.sin(phase) * orbitRz);
+                courtyardGroup.add(koiGroup);
+
+                koiFishList.push({
+                    group: koiGroup,
+                    tail,
+                    rx: orbitRx,
+                    rz: orbitRz,
+                    speed: (k % 2 === 0 ? 1 : -1) * (0.28 + (k % 3) * 0.08),
+                    phase
+                });
+            }
+
+            // Floating Lotus Lily Pads
+            const lilyMat = new THREE.MeshStandardMaterial({ color: 0x3b7a3e, roughness: 0.65, side: THREE.DoubleSide });
+            [
+                [-3.4, -12.6], [-4.1, -13.1], [3.6, -14.8], [4.2, -14.2], [-2.8, -15.2], [2.9, -12.4]
+            ].forEach(([lx, lz]) => {
+                const pad = new THREE.Mesh(new THREE.CircleGeometry(0.28, 16, 0.2, Math.PI * 1.85), lilyMat);
+                pad.rotation.x = -Math.PI / 2;
+                pad.position.set(lx, -0.665, lz);
+                courtyardGroup.add(pad);
+            });
+
+            // 4. Curved Vermilion & Cedar Taiko Arch Bridge over the Koi Pond (x: -1.35 to 1.35, z: -18.2 to -9.4)
+            const bridgeGroup = new THREE.Group();
+            const vermilionMat = new THREE.MeshStandardMaterial({ color: 0xb92b27, roughness: 0.38, metalness: 0.1 });
+            const bridgeDeckMat = new THREE.MeshStandardMaterial({ color: 0x5c3d28, roughness: 0.55 });
+
+            const planks = 28;
+            for (let p = 0; p < planks; p++) {
+                const t = (p / (planks - 1)) * 2 - 1; // -1 to +1
+                const pz = t * 4.4;
+                const py = -0.44 + Math.cos(t * (Math.PI / 2)) * 0.72;
+                const plank = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 0.29), bridgeDeckMat);
+                plank.position.set(0, py, pz);
+                plank.rotation.x = Math.sin(t * (Math.PI / 2)) * 0.26;
+                plank.castShadow = true;
+                plank.receiveShadow = true;
+                bridgeGroup.add(plank);
+            }
+
+            // Vermilion Giboshi Railings & Posts
+            [-1.24, 1.24].forEach(rx => {
+                [-4.2, -2.1, 0, 2.1, 4.2].forEach(rz => {
+                    const t = rz / 4.4;
+                    const py = -0.44 + Math.cos(t * (Math.PI / 2)) * 0.72;
+                    const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.92, 0.12), vermilionMat);
+                    post.position.set(rx, py + 0.44, rz);
+                    post.castShadow = true;
+                    bridgeGroup.add(post);
+
+                    // Brass Giboshi Finial Cap
+                    const cap = new THREE.Mesh(
+                        new THREE.SphereGeometry(0.075, 12, 12),
+                        new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.85, roughness: 0.22 })
+                    );
+                    cap.position.set(rx, py + 0.92, rz);
+                    bridgeGroup.add(cap);
+                });
+
+                // Curved Top Handrail
+                const railPts = [];
+                for (let s = 0; s <= 20; s++) {
+                    const t = (s / 20) * 2 - 1;
+                    railPts.push(new THREE.Vector3(rx, -0.44 + Math.cos(t * (Math.PI / 2)) * 0.72 + 0.82, t * 4.4));
+                }
+                const railCurve = new THREE.CatmullRomCurve3(railPts);
+                const railMesh = new THREE.Mesh(new THREE.TubeGeometry(railCurve, 24, 0.055, 8, false), vermilionMat);
+                railMesh.castShadow = true;
+                bridgeGroup.add(railMesh);
+            });
+            bridgeGroup.position.set(0, 0, -13.8);
+            courtyardGroup.add(bridgeGroup);
+
+            // 5. Stepping Stones (Tobi-ishi) Path from Engawa Steps to Bridge & Bamboo Grove
+            const stepCoords = [
+                [0.0, -7.2], [0.25, -8.1], [-0.15, -8.9],
+                [0.1, -18.8], [-0.35, -19.8], [0.2, -20.8], [-0.2, -21.8], [0.15, -22.9], [-0.1, -24.0]
+            ];
+            stepCoords.forEach(([sx, sz]) => {
+                const sy = getCourtyardGroundHeight(sx, sz);
+                const stone = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.52, 0.09, 10), stoneMat);
+                stone.position.set(sx, sy + 0.03, sz);
+                stone.rotation.y = Math.random() * Math.PI;
+                stone.receiveShadow = true;
+                courtyardGroup.add(stone);
+            });
+
+            // 6. Interactive Stone Toro Lanterns with Warm Flickering Candlelight
+            const lanternPositions = [
+                [-2.4, -7.2],
+                [2.4, -7.2],
+                [-2.2, -18.6],
+                [2.2, -18.6],
+                [-3.2, -23.5],
+                [3.2, -23.5]
+            ];
+            lanternPositions.forEach(([lx, lz]) => {
+                const ly = getCourtyardGroundHeight(lx, lz);
+                const toro = new THREE.Group();
+
+                const base = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.25, 6), stoneMat);
+                base.position.y = 0.125;
+                toro.add(base);
+
+                const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 0.65, 8), stoneMat);
+                shaft.position.y = 0.55;
+                shaft.castShadow = true;
+                toro.add(shaft);
+
+                const fireBoxMat = new THREE.MeshStandardMaterial({
+                    color: 0xfff3c4,
+                    emissive: 0xff9e2c,
+                    emissiveIntensity: 1.35
+                });
+                const fireBox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.28, 0.28), fireBoxMat);
+                fireBox.position.y = 1.02;
+                toro.add(fireBox);
+
+                const roof = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.28, 6), stoneMat);
+                roof.position.y = 1.3;
+                roof.castShadow = true;
+                toro.add(roof);
+
+                const pLight = new THREE.PointLight(0xffa94d, 1.15, 7.5, 1.6);
+                pLight.position.set(0, 1.02, 0);
+                toro.add(pLight);
+
+                toroLanternLights.push({ light: pLight, mat: fireBoxMat });
+                toro.position.set(lx, ly, lz);
+                toro.userData = {
+                    interactive: true,
+                    label: 'Stone Toro Lantern — Click/Trigger to toggle garden lantern light',
+                    onClick: () => {
+                        lanternsLit = !lanternsLit;
+                        toroLanternLights.forEach(item => {
+                            item.light.intensity = lanternsLit ? 1.15 : 0;
+                            item.mat.emissiveIntensity = lanternsLit ? 1.35 : 0.05;
+                        });
+                        showToast(lanternsLit ? '🏮 Stone Toro garden lanterns lit' : '🌑 Stone Toro lanterns dimmed');
+                    }
+                };
+                interactiveObjects.push(toro);
+                worldColliders.push({ x: lx, z: lz, r: 0.38 });
+                courtyardGroup.add(toro);
+            });
+
+            // 7. Interactive Bamboo Shishi-Odoshi Water Fountain (Next to Koi Pond at x = 5.4, z = -11.4)
+            const fountainY = getCourtyardGroundHeight(5.4, -11.4);
+            const fountainGroup = new THREE.Group();
+            const bambooMat = new THREE.MeshStandardMaterial({ map: bambooTex, roughness: 0.45 });
+
+            const basin = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.46, 0.32, 16), stoneMat);
+            basin.position.y = 0.16;
+            fountainGroup.add(basin);
+
+            const spoutPost = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.72, 10), bambooMat);
+            spoutPost.position.set(0.28, 0.36, 0);
+            fountainGroup.add(spoutPost);
+
+            bambooFountainArm = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.56, 10), bambooMat);
+            bambooFountainArm.rotation.z = Math.PI / 2.4;
+            bambooFountainArm.position.set(0.02, 0.48, 0);
+            fountainGroup.add(bambooFountainArm);
+
+            fountainGroup.position.set(5.4, fountainY, -11.4);
+            fountainGroup.userData = {
+                interactive: true,
+                label: 'Shishi-Odoshi Bamboo Fountain — Click/Trigger to tip & clack',
+                onClick: () => {
+                    ZenSoundEngine.playBambooClack();
+                    bambooFountainArm.userData.tipTimer = 0.75;
+                    showToast('🎋 Shishi-Odoshi bamboo fountain tips with a resonant clack');
+                }
+            };
+            interactiveObjects.push(fountainGroup);
+            courtyardGroup.add(fountainGroup);
+
+            scene.add(courtyardGroup);
+        }
+
+        // ============================================================================
+        // BLOOMING SAKURA CHERRY TREES, RED MOMIJI MAPLES & ARASHIYAMA BAMBOO GROVE
+        // ============================================================================
+        function buildSakuraAndBambooGrove() {
+            const groveGroup = new THREE.Group();
+            const barkMat = new THREE.MeshStandardMaterial({ color: 0x3d2c26, roughness: 0.88 });
+            const sakuraLightMat = new THREE.MeshStandardMaterial({ color: 0xfbcfe8, roughness: 0.65 });
+            const sakuraDeepMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.68 });
+            const momijiRedMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.65 });
+            const bambooMat = new THREE.MeshStandardMaterial({ map: createBambooTexture(), roughness: 0.42 });
+            const bambooLeafMat = new THREE.MeshStandardMaterial({ color: 0x4d7c38, roughness: 0.6, side: THREE.DoubleSide });
+
+            // 1. Sculpted Blooming Sakura Trees & Crimson Japanese Maples around the Koi Pond
+            const treeSpecs = [
+                { x: -6.8, z: -11.2, type: 'sakura', scale: 1.15 },
+                { x: 6.8,  z: -11.8, type: 'sakura', scale: 1.2 },
+                { x: -7.5, z: -17.4, type: 'momiji', scale: 1.05 },
+                { x: 7.4,  z: -17.2, type: 'sakura', scale: 1.12 },
+                { x: -8.6, z: -3.2,  type: 'sakura', scale: 1.0 },
+                { x: 8.6,  z: -3.2,  type: 'momiji', scale: 1.0 }
+            ];
+
+            treeSpecs.forEach((spec, idx) => {
+                const ty = getCourtyardGroundHeight(spec.x, spec.z);
+                const tree = new THREE.Group();
+
+                const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, 2.8, 10), barkMat);
+                trunk.position.y = 1.4;
+                trunk.rotation.z = (idx % 2 === 0 ? 1 : -1) * 0.08;
+                trunk.castShadow = true;
+                tree.add(trunk);
+
+                const canopy = new THREE.Group();
+                for (let c = 0; c < 7; c++) {
+                    const ang = (c / 7) * Math.PI * 2;
+                    const puffMat = spec.type === 'momiji'
+                        ? momijiRedMat
+                        : (c % 2 === 0 ? sakuraLightMat : sakuraDeepMat);
+                    const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(1.35 - (c % 3) * 0.18, 1), puffMat);
+                    puff.scale.set(1.25, 0.72, 1.25);
+                    puff.position.set(
+                        Math.cos(ang) * 1.15,
+                        2.85 + (c % 3) * 0.55,
+                        Math.sin(ang) * 1.15
+                    );
+                    puff.castShadow = true;
+                    canopy.add(puff);
+                }
+                tree.add(canopy);
+                swayingBamboo.push({ mesh: canopy, phase: idx * 1.1, amp: 0.015 });
+
+                tree.position.set(spec.x, ty, spec.z);
+                tree.scale.setScalar(spec.scale);
+                groveGroup.add(tree);
+                worldColliders.push({ x: spec.x, z: spec.z, r: 0.42 * spec.scale });
+            });
+
+            // 2. Arashiyama-Inspired Towering Bamboo Forest Grove (z from -21 to -36 & side borders)
+            for (let b = 0; b < 130; b++) {
+                let bx, bz;
+                if (b < 80) {
+                    // Dense northern bamboo sanctuary grove behind the Koi Pond
+                    bx = (Math.random() - 0.5) * 44;
+                    bz = -21.0 - Math.random() * 14.0;
+                    // Keep the central meditation path open (x in [-2.2, 2.2])
+                    if (Math.abs(bx) < 2.2) continue;
+                } else {
+                    // East & West bamboo perimeter walls framing the courtyard
+                    bx = (b % 2 === 0 ? -1 : 1) * (14.5 + Math.random() * 7.5);
+                    bz = 6.0 - Math.random() * 34.0;
+                }
+
+                const by = getCourtyardGroundHeight(bx, bz);
+                const stalkGroup = new THREE.Group();
+                const height = 7.5 + Math.random() * 4.5;
+                const radius = 0.065 + Math.random() * 0.035;
+
+                const stalk = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.75, radius, height, 8), bambooMat);
+                stalk.position.y = height / 2;
+                stalk.castShadow = true;
+                stalkGroup.add(stalk);
+
+                // Delicate bamboo leaf sprays near upper nodes
+                for (let l = 0; l < 4; l++) {
+                    const leafSpray = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.24), bambooLeafMat);
+                    const ang = l * 1.6 + b;
+                    leafSpray.position.set(Math.cos(ang) * 0.35, height * (0.65 + l * 0.08), Math.sin(ang) * 0.35);
+                    leafSpray.rotation.set(0.4, ang, 0.3);
+                    stalkGroup.add(leafSpray);
+                }
+
+                stalkGroup.position.set(bx, by, bz);
+                groveGroup.add(stalkGroup);
+                swayingBamboo.push({ mesh: stalkGroup, phase: Math.random() * 6.28, amp: 0.024 });
+                worldColliders.push({ x: bx, z: bz, r: radius + 0.12 });
+            }
+
+            // 3. Peaceful Stone Jizo / Meditation Bench in the Bamboo Grove Clearing (x = 0, z = -26.5)
+            const benchY = getCourtyardGroundHeight(0, -26.5);
+            const benchMat = new THREE.MeshStandardMaterial({ color: 0x5c3d28, roughness: 0.55 });
+            const benchTop = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.08, 0.55), benchMat);
+            benchTop.position.set(0, benchY + 0.44, -26.5);
+            benchTop.castShadow = true;
+            groveGroup.add(benchTop);
+
+            [-0.7, 0.7].forEach(lx => {
+                const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.44, 0.48), benchMat);
+                leg.position.set(lx, benchY + 0.22, -26.5);
+                groveGroup.add(leg);
+            });
+
+            scene.add(groveGroup);
+        }
+
+        // ============================================================================
+        // DRIFTING SAKURA CHERRY BLOSSOM PETALS, SUNLIT MOTES & INCENSE SMOKE
+        // ============================================================================
+        function buildParticles() {
+            // 1. Gently Falling Pink Sakura Cherry Blossom Petals
+            const petalCount = 360;
+            const petalGeo = new THREE.BufferGeometry();
+            const petalPos = new Float32Array(petalCount * 3);
+            for (let i = 0; i < petalCount; i++) {
+                petalPos[i * 3] = (Math.random() - 0.5) * 32;
+                petalPos[i * 3 + 1] = 0.2 + Math.random() * 7.5;
+                petalPos[i * 3 + 2] = -3.5 - Math.random() * 24;
+            }
+            petalGeo.setAttribute('position', new THREE.BufferAttribute(petalPos, 3));
+            sakuraPetalsPoints = new THREE.Points(petalGeo, new THREE.PointsMaterial({
+                color: 0xffb7d5,
+                size: 0.085,
+                transparent: true,
+                opacity: 0.88,
+                depthWrite: false
+            }));
+            scene.add(sakuraPetalsPoints);
+
+            // 2. Indoor Tatami Golden Dust Motes
+            const dustCount = 180;
+            const dustGeo = new THREE.BufferGeometry();
+            const dustPos = new Float32Array(dustCount * 3);
+            for (let i = 0; i < dustCount; i++) {
+                dustPos[i * 3] = (Math.random() - 0.5) * 8.4;
+                dustPos[i * 3 + 1] = 0.25 + Math.random() * 3.0;
+                dustPos[i * 3 + 2] = (Math.random() - 0.5) * 7.0;
+            }
+            dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+            dustMotesPoints = new THREE.Points(dustGeo, new THREE.PointsMaterial({
+                color: 0xffe4b5,
+                size: 0.028,
+                transparent: true,
+                opacity: 0.65,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            }));
+            scene.add(dustMotesPoints);
+
+            // 3. Rising Matcha Steam & Sandalwood Incense Wisps
+            const smokeCount = 28;
+            const smokeGeo = new THREE.BufferGeometry();
+            const smokePos = new Float32Array(smokeCount * 3);
+            for (let i = 0; i < smokeCount; i++) {
+                smokePos[i * 3] = 0.52 + (Math.random() - 0.5) * 0.04;
+                smokePos[i * 3 + 1] = 0.48 + (i / smokeCount) * 0.45;
+                smokePos[i * 3 + 2] = -0.38 + (Math.random() - 0.5) * 0.04;
+            }
+            smokeGeo.setAttribute('position', new THREE.BufferAttribute(smokePos, 3));
+            incenseSmokePoints = new THREE.Points(smokeGeo, new THREE.PointsMaterial({
+                color: 0xffffff,
+                size: 0.04,
+                transparent: true,
+                opacity: 0.32,
+                depthWrite: false
+            }));
+            scene.add(incenseSmokePoints);
+        }
+
+        // ============================================================================
+        // ATMOSPHERE PRESETS, COLLISION PHYSICS & ZONE DETECTION
+        // ============================================================================
+        function applyAtmosphereMood(mood) {
+            currentMood = mood;
+            document.querySelectorAll('#mood-dawn, #mood-day, #mood-twilight').forEach(b => b.classList.remove('active'));
+            document.getElementById(`mood-${mood}`).classList.add('active');
+
+            if (mood === 'dawn') {
+                skyDome.material.uniforms.topColor.value.setHex(0x5c7cfa);
+                skyDome.material.uniforms.midColor.value.setHex(0xf9a8d4);
+                skyDome.material.uniforms.horizonColor.value.setHex(0xfde68a);
+                scene.fog.color.setHex(0xf5cfd8);
+                sunLight.color.setHex(0xffd2b3);
+                sunLight.intensity = 2.3;
+                sunLight.position.set(18, 16, -26);
+                hemiLight.color.setHex(0xffe4ec);
+                hemiLight.groundColor.setHex(0x5f7a52);
+                hemiLight.intensity = 0.95;
+                sunDiscMesh.position.set(28, 22, -98);
+                sunDiscMesh.material.color.setHex(0xfff7ed);
+            } else if (mood === 'day') {
+                skyDome.material.uniforms.topColor.value.setHex(0x2563eb);
+                skyDome.material.uniforms.midColor.value.setHex(0x93c5fd);
+                skyDome.material.uniforms.horizonColor.value.setHex(0xe0f2fe);
+                scene.fog.color.setHex(0xdbeafe);
+                sunLight.color.setHex(0xfffbeb);
+                sunLight.intensity = 2.65;
+                sunLight.position.set(-14, 32, -22);
+                hemiLight.color.setHex(0xf0f9ff);
+                hemiLight.groundColor.setHex(0x557848);
+                hemiLight.intensity = 1.1;
+                sunDiscMesh.position.set(-22, 52, -98);
+                sunDiscMesh.material.color.setHex(0xffffff);
+            } else if (mood === 'twilight') {
+                skyDome.material.uniforms.topColor.value.setHex(0x1e1b4b);
+                skyDome.material.uniforms.midColor.value.setHex(0x6d28d9);
+                skyDome.material.uniforms.horizonColor.value.setHex(0xf97316);
+                scene.fog.color.setHex(0x3b2645);
+                sunLight.color.setHex(0xfb923c);
+                sunLight.intensity = 1.35;
+                sunLight.position.set(26, 9, -32);
+                hemiLight.color.setHex(0xc4b5fd);
+                hemiLight.groundColor.setHex(0x27272a);
+                hemiLight.intensity = 0.65;
+                sunDiscMesh.position.set(42, 12, -98);
+                sunDiscMesh.material.color.setHex(0xfdba74);
+            }
+        }
+
+        function teleportToViewpoint(viewKey) {
+            const views = {
+                tatami: { pos: new THREE.Vector3(0.0, 0.0, 1.9), yaw: 0.0, pitch: -0.04, name: 'Tatami Tea Pavilion' },
+                engawa: { pos: new THREE.Vector3(0.0, -0.04, -4.6), yaw: 0.0, pitch: -0.06, name: 'Hinoki Engawa Veranda' },
+                bridge: { pos: new THREE.Vector3(0.0, getWalkableFloorHeight(0.0, -13.8), -13.8), yaw: 0.35, pitch: -0.14, name: 'Vermilion Koi Pond Bridge' },
+                garden: { pos: new THREE.Vector3(-4.2, getWalkableFloorHeight(-4.2, -9.2), -9.2), yaw: -0.55, pitch: -0.03, name: 'Sakura & Moss Courtyard' },
+                bamboo: { pos: new THREE.Vector3(0.0, getWalkableFloorHeight(0.0, -24.5), -24.5), yaw: 0.0, pitch: 0.05, name: 'Arashiyama Bamboo Grove' }
+            };
+            const target = views[viewKey];
+            if (!target) return;
+            glideTargetPos.copy(target.pos);
+            glideTargetYaw = target.yaw;
+            glideTargetPitch = target.pitch;
+            glideActive = true;
+            showToast(`✨ Walking to ${target.name}`);
+        }
+
+        function resolveWorldCollisions(pos) {
+            // Outer Kyoto Courtyard Boundary
+            pos.x = THREE.MathUtils.clamp(pos.x, -26.0, 26.0);
+            pos.z = THREE.MathUtils.clamp(pos.z, -32.0, 4.9);
+
+            // 1. Pavilion Back & Side Walls (x = -4.5, +4.5, z = +3.8)
+            const inPavilionZ = pos.z <= 3.6 && pos.z >= -3.95;
+            if (inPavilionZ) {
+                if (pos.x > -4.85 && pos.x < -4.15) pos.x = pos.x < -4.5 ? -4.85 : -4.15;
+                if (pos.x > 4.15 && pos.x < 4.85) pos.x = pos.x > 4.5 ? 4.85 : 4.15;
+            }
+            if (pos.x >= -4.6 && pos.x <= 4.6 && pos.z > 3.35) {
+                pos.z = 3.35;
+            }
+
+            // 2. Front Shoji Wall (z = -3.8): Solid side panels (|x| > 2.15), plus center sliding doors when closed!
+            if (Math.abs(pos.z - (-3.8)) < 0.38) {
+                const openingHalfWidth = shojiOpenState ? 2.15 : 0.0;
+                if (Math.abs(pos.x) > openingHalfWidth) {
+                    pos.z = pos.z > -3.8 ? -3.42 : -4.18;
+                }
+            }
+
+            // 3. Low Chabudai Tea Table & Tokonoma Alcove Colliders
+            if (pos.x > -0.68 && pos.x < 1.28 && pos.z > -0.85 && pos.z < 0.45) {
+                const dL = Math.abs(pos.x - (-0.68));
+                const dR = Math.abs(1.28 - pos.x);
+                const dT = Math.abs(pos.z - (-0.85));
+                const dB = Math.abs(0.45 - pos.z);
+                const minD = Math.min(dL, dR, dT, dB);
+                if (minD === dL) pos.x = -0.68;
+                else if (minD === dR) pos.x = 1.28;
+                else if (minD === dT) pos.z = -0.85;
+                else pos.z = 0.45;
+            }
+
+            // 4. Koi Pond Deep Water Edge (Keep player on dry shore or on the arched Taiko Bridge x in [-1.25, 1.25])
+            const onBridgeX = Math.abs(pos.x) <= 1.25;
+            if (!onBridgeX) {
+                const pondNormX = pos.x / 7.35;
+                const pondNormZ = (pos.z - (-13.8)) / 3.95;
+                const pondDist = Math.hypot(pondNormX, pondNormZ);
+                if (pondDist < 1.0 && pondDist > 0.001) {
+                    pos.x = (pondNormX / pondDist) * 7.35;
+                    pos.z = -13.8 + (pondNormZ / pondDist) * 3.95;
+                }
+            }
+
+            // 5. Bamboo Stalks, Sakura Trunks, Stone Lanterns & Zen Rocks
+            for (let i = 0; i < worldColliders.length; i++) {
+                const col = worldColliders[i];
+                const dx = pos.x - col.x;
+                const dz = pos.z - col.z;
+                const distSq = dx * dx + dz * dz;
+                const minR = HUMAN_RADIUS + col.r;
+                if (distSq < minR * minR && distSq > 0.0001) {
+                    const dist = Math.sqrt(distSq);
+                    const push = minR - dist;
+                    pos.x += (dx / dist) * push;
+                    pos.z += (dz / dist) * push;
+                }
+            }
+        }
+
+        function updateZoneIndicator(pos) {
+            let zone = 'tatami';
+            let text = '🍵 Tatami Tea Pavilion';
+            let dot = 'bg-rose-300';
+
+            if (pos.z < -19.2) {
+                zone = 'bamboo';
+                text = '🎋 Arashiyama Bamboo Grove';
+                dot = 'bg-emerald-300';
+            } else if (pos.z < -8.8 && pos.z >= -19.2 && Math.abs(pos.x) < 1.6) {
+                zone = 'bridge';
+                text = '🌉 Vermilion Koi Pond Bridge';
+                dot = 'bg-red-400';
+            } else if (pos.z < -5.5) {
+                zone = 'garden';
+                text = '🌸 Sakura & Moss Courtyard';
+                dot = 'bg-pink-300';
+            } else if (pos.z < -3.8 || Math.abs(pos.x) > 4.5) {
+                zone = 'engawa';
+                text = '🪵 Hinoki Engawa Veranda';
+                dot = 'bg-amber-300';
+            }
+
+            if (zone !== currentZone) {
+                currentZone = zone;
+                document.getElementById('zone-label').textContent = text;
+                document.getElementById('zone-dot').className = `w-2.5 h-2.5 rounded-full ${dot} shadow-[0_0_12px_currentColor] animate-pulse`;
+            }
+        }
+
+        let toastTimer = null;
+        function showToast(msg) {
+            const el = document.getElementById('toast-msg');
+            el.textContent = msg;
+            el.classList.remove('opacity-0');
+            el.classList.add('opacity-100');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                el.classList.remove('opacity-100');
+                el.classList.add('opacity-0');
+            }, 2600);
+        }
+
+        function updateAudioUI(playing) {
+            document.getElementById('audio-icon').textContent = playing ? '🔊' : '🔇';
+            document.getElementById('audio-text').textContent = playing ? 'Sound On' : 'Sound Off';
+            document.getElementById('btn-audio').classList.toggle('active', playing);
+        }
+
+        // ============================================================================
+        // DESKTOP & MOBILE INPUT HANDLERS
+        // ============================================================================
+        function setupInputListeners() {
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            document.getElementById('btn-enter-room').addEventListener('click', () => {
+                const overlay = document.getElementById('welcome-card');
+                overlay.style.opacity = '0';
+                setTimeout(() => overlay.remove(), 500);
+                const playing = ZenSoundEngine.toggle();
+                updateAudioUI(playing);
+                showToast('🌸 Walk out onto the engawa veranda & cross the koi bridge!');
+            });
+
+            document.getElementById('mood-dawn').addEventListener('click', () => applyAtmosphereMood('dawn'));
+            document.getElementById('mood-day').addEventListener('click', () => applyAtmosphereMood('day'));
+            document.getElementById('mood-twilight').addEventListener('click', () => applyAtmosphereMood('twilight'));
+
+            document.getElementById('btn-audio').addEventListener('click', () => {
+                const playing = ZenSoundEngine.toggle();
+                updateAudioUI(playing);
+            });
+
+            document.querySelectorAll('.view-btn').forEach(btn => {
+                btn.addEventListener('click', () => teleportToViewpoint(btn.dataset.view));
+            });
+
+            const lockBtn = document.getElementById('btn-lock');
+            lockBtn.addEventListener('click', () => {
+                if (document.pointerLockElement === renderer.domElement) {
+                    document.exitPointerLock();
+                } else {
+                    renderer.domElement.requestPointerLock();
+                }
+            });
+            document.addEventListener('pointerlockchange', () => {
+                const locked = document.pointerLockElement === renderer.domElement;
+                lockBtn.classList.toggle('active', locked);
+                if (locked) {
+                    pointerNDC.set(0, 0);
+                    showToast('👁️ Free Look enabled — Press ESC to exit');
+                }
+            });
+
+            window.addEventListener('keydown', (e) => {
+                if (e.code === 'KeyW' || e.key === 'ArrowUp') { keys.w = true; glideActive = false; }
+                if (e.code === 'KeyS' || e.key === 'ArrowDown') { keys.s = true; glideActive = false; }
+                if (e.code === 'KeyA' || e.key === 'ArrowLeft') { keys.a = true; glideActive = false; }
+                if (e.code === 'KeyD' || e.key === 'ArrowRight') { keys.d = true; glideActive = false; }
+                if (e.key === 'Shift') keys.shift = true;
+                if (e.code === 'Space' && isGrounded) {
+                    verticalVelocity = 4.0;
+                    isGrounded = false;
+                }
+            });
+            window.addEventListener('keyup', (e) => {
+                if (e.code === 'KeyW' || e.key === 'ArrowUp') keys.w = false;
+                if (e.code === 'KeyS' || e.key === 'ArrowDown') keys.s = false;
+                if (e.code === 'KeyA' || e.key === 'ArrowLeft') keys.a = false;
+                if (e.code === 'KeyD' || e.key === 'ArrowRight') keys.d = false;
+                if (e.key === 'Shift') keys.shift = false;
+            });
+
+            const domEl = renderer.domElement;
+            domEl.addEventListener('pointerdown', (e) => {
+                isDragging = true;
+                dragMoved = false;
+                prevPointer.x = e.clientX;
+                prevPointer.y = e.clientY;
+            });
+
+            window.addEventListener('pointermove', (e) => {
+                if (document.pointerLockElement === domEl) {
+                    pointerNDC.set(0, 0);
+                    targetYaw -= e.movementX * 0.0024;
+                    targetPitch = Math.max(-Math.PI / 2.2, Math.min(Math.PI / 2.2, targetPitch - e.movementY * 0.0024));
+                    glideActive = false;
+                    return;
+                }
+
+                pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
+                pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+                if (!isDragging) return;
+                const dx = e.clientX - prevPointer.x;
+                const dy = e.clientY - prevPointer.y;
+                if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+                    dragMoved = true;
+                    glideActive = false;
+                }
+                prevPointer.x = e.clientX;
+                prevPointer.y = e.clientY;
+
+                targetYaw -= dx * 0.0036;
+                targetPitch = Math.max(-Math.PI / 2.2, Math.min(Math.PI / 2.2, targetPitch - dy * 0.0036));
+            });
+
+            window.addEventListener('pointerup', (e) => {
+                if ((isDragging && !dragMoved && e.target === domEl) || document.pointerLockElement === domEl) {
+                    if (hoveredInteractive && typeof hoveredInteractive.userData.onClick === 'function') {
+                        hoveredInteractive.userData.onClick();
+                    }
+                }
+                isDragging = false;
+            });
+
+            // Mobile Touch Analog Joystick
+            const joyZone = document.getElementById('joystick-zone');
+            const joyKnob = document.getElementById('joystick-knob');
+            let joyTouchId = null;
+
+            joyZone.addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                const t = e.changedTouches[0];
+                joyTouchId = t.identifier;
+                glideActive = false;
+                updateJoystick(t.clientX, t.clientY);
+            }, { passive: false });
+
+            joyZone.addEventListener('touchmove', (e) => {
+                e.preventDefault();
+                for (let i = 0; i < e.changedTouches.length; i++) {
+                    if (e.changedTouches[i].identifier === joyTouchId) {
+                        updateJoystick(e.changedTouches[i].clientX, e.changedTouches[i].clientY);
+                    }
+                }
+            }, { passive: false });
+
+            const resetJoystick = () => {
+                joyTouchId = null;
+                joystickVector.x = 0;
+                joystickVector.y = 0;
+                joyKnob.style.transform = 'translate(0px, 0px)';
+            };
+            joyZone.addEventListener('touchend', resetJoystick);
+            joyZone.addEventListener('touchcancel', resetJoystick);
+
+            function updateJoystick(cxPos, cyPos) {
+                const rect = joyZone.getBoundingClientRect();
+                const cx = rect.left + rect.width / 2;
+                const cy = rect.top + rect.height / 2;
+                const maxR = rect.width / 2 - 18;
+                let dx = cxPos - cx;
+                let dy = cyPos - cy;
+                const dist = Math.hypot(dx, dy);
+                if (dist > maxR) {
+                    dx = (dx / dist) * maxR;
+                    dy = (dy / dist) * maxR;
+                }
+                joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+                joystickVector.x = dx / maxR;
+                joystickVector.y = dy / maxR;
+            }
+        }
+
+        function updateInteractiveHover() {
+            if (renderer.xr.isPresenting) return;
+            raycaster.setFromCamera(pointerNDC, camera);
+            const hits = raycaster.intersectObjects(interactiveObjects, true);
+            const reticle = document.getElementById('reticle');
+            const labelEl = document.getElementById('hover-label');
+
+            if (hits.length > 0 && hits[0].distance < 8.5) {
+                let obj = hits[0].object;
+                while (obj && !obj.userData?.interactive) obj = obj.parent;
+                if (obj && obj.userData?.interactive) {
+                    hoveredInteractive = obj;
+                    reticle.classList.add('interactive');
+                    labelEl.textContent = obj.userData.label;
+                    labelEl.classList.remove('opacity-0');
+                    labelEl.classList.add('opacity-100');
+                    document.body.style.cursor = 'pointer';
+                    return;
+                }
+            }
+
+            hoveredInteractive = null;
+            reticle.classList.remove('interactive');
+            labelEl.classList.remove('opacity-100');
+            labelEl.classList.add('opacity-0');
+            document.body.style.cursor = isDragging ? 'grabbing' : 'grab';
+        }
+
+        // ============================================================================
+        // MAIN REAL-TIME SIMULATION & WEBXR RENDER LOOP
+        // ============================================================================
+        function animateLoop() {
+            const dt = Math.min(clock.getDelta(), 0.05);
+            const elapsed = clock.getElapsedTime();
+
+            if (renderer.xr.isPresenting) {
+                updateVRControllersAndTeleport(dt);
+                const worldCamPos = new THREE.Vector3();
+                camera.getWorldPosition(worldCamPos);
+                updateZoneIndicator(worldCamPos);
+                ZenSoundEngine.updateSpatialMix(worldCamPos);
+            } else {
+                // Desktop / Mobile Smooth Human Walking
+                if (glideActive) {
+                    playerRig.position.lerp(glideTargetPos, 4.0 * dt);
+                    yaw += (glideTargetYaw - yaw) * 4.0 * dt;
+                    pitch += (glideTargetPitch - pitch) * 4.0 * dt;
+                    targetYaw = yaw;
+                    targetPitch = pitch;
+                    if (playerRig.position.distanceTo(glideTargetPos) < 0.04) glideActive = false;
+                } else {
+                    yaw += (targetYaw - yaw) * 10 * dt;
+                    pitch += (targetPitch - pitch) * 10 * dt;
+                }
+
+                camera.rotation.order = 'YXZ';
+                camera.rotation.y = yaw;
+                camera.rotation.x = pitch;
+
+                const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+                const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+
+                const moveInput = new THREE.Vector3();
+                if (keys.w) moveInput.add(forward);
+                if (keys.s) moveInput.sub(forward);
+                if (keys.d) moveInput.add(right);
+                if (keys.a) moveInput.sub(right);
+
+                if (Math.abs(joystickVector.x) > 0.05 || Math.abs(joystickVector.y) > 0.05) {
+                    moveInput.addScaledVector(forward, -joystickVector.y);
+                    moveInput.addScaledVector(right, joystickVector.x);
+                }
+                if (moveInput.lengthSq() > 0) moveInput.normalize();
+
+                const walkSpeed = keys.shift ? 5.2 : 3.2;
+                velocity.lerp(moveInput.multiplyScalar(walkSpeed), 8.5 * dt);
+                playerRig.position.addScaledVector(velocity, dt);
+                resolveWorldCollisions(playerRig.position);
+
+                const floorY = getWalkableFloorHeight(playerRig.position.x, playerRig.position.z);
+                if (!isGrounded) {
+                    verticalVelocity -= 12.0 * dt;
+                    playerRig.position.y += verticalVelocity * dt;
+                    if (playerRig.position.y <= floorY) {
+                        playerRig.position.y = floorY;
+                        verticalVelocity = 0;
+                        isGrounded = true;
+                    }
+                } else {
+                    playerRig.position.y += (floorY - playerRig.position.y) * 12 * dt;
+                }
+
+                const speedMag = velocity.length();
+                if (isGrounded && speedMag > 0.2) {
+                    walkCycleTimer += dt * speedMag * 3.0;
+                    camera.position.y = HUMAN_EYE_HEIGHT + Math.sin(walkCycleTimer) * 0.025;
+                } else {
+                    camera.position.y += (HUMAN_EYE_HEIGHT - camera.position.y) * 6 * dt;
+                }
+
+                updateZoneIndicator(playerRig.position);
+                ZenSoundEngine.updateSpatialMix(playerRig.position);
+            }
+
+            // 1. Smooth Sliding Shoji Doors Animation
+            shojiCurrentOffset += (shojiTargetOffset - shojiCurrentOffset) * 5.0 * dt;
+            if (shojiLeftDoor && shojiRightDoor) {
+                shojiLeftDoor.position.x = -1.12 - shojiCurrentOffset;
+                shojiRightDoor.position.x = 1.12 + shojiCurrentOffset;
+            }
+
+            // 2. Swimming Koi Fish in the Pond
+            for (let i = 0; i < koiFishList.length; i++) {
+                const k = koiFishList[i];
+                const t = elapsed * k.speed + k.phase;
+                const nx = Math.cos(t) * k.rx;
+                const nz = -13.8 + Math.sin(t) * k.rz;
+                const nextT = t + (k.speed > 0 ? 0.05 : -0.05);
+                const lookX = Math.cos(nextT) * k.rx;
+                const lookZ = -13.8 + Math.sin(nextT) * k.rz;
+
+                k.group.position.set(nx, -0.74, nz);
+                k.group.lookAt(lookX, -0.74, lookZ);
+                k.tail.rotation.y = Math.sin(elapsed * 9 + k.phase) * 0.42;
+            }
+
+            // 3. Periodic Shishi-Odoshi Bamboo Fountain Tip & Clack
+            if (bambooFountainArm) {
+                const cycle = elapsed % 9.5;
+                if (bambooFountainArm.userData.tipTimer > 0) {
+                    bambooFountainArm.userData.tipTimer -= dt;
+                    bambooFountainArm.rotation.z = Math.PI / 6;
+                } else if (cycle > 8.6) {
+                    bambooFountainArm.rotation.z = THREE.MathUtils.lerp(Math.PI / 2.4, Math.PI / 6, (cycle - 8.6) / 0.4);
+                    if (!bambooFountainArm.userData.clacked) {
+                        bambooFountainArm.userData.clacked = true;
+                        ZenSoundEngine.playBambooClack();
+                    }
+                } else {
+                    bambooFountainArm.rotation.z = Math.PI / 2.4;
+                    bambooFountainArm.userData.clacked = false;
+                }
+            }
+
+            // 4. Falling Pink Sakura Cherry Blossom Petals
+            if (sakuraPetalsPoints) {
+                const pAttr = sakuraPetalsPoints.geometry.attributes.position;
+                for (let i = 0; i < pAttr.count; i++) {
+                    let py = pAttr.getY(i) - dt * (0.45 + (i % 4) * 0.12);
+                    let px = pAttr.getX(i) + Math.sin(elapsed * 1.1 + i) * dt * 0.35;
+                    let pz = pAttr.getZ(i) + Math.cos(elapsed * 0.9 + i * 0.5) * dt * 0.25;
+                    if (py < -0.55) {
+                        py = 6.8 + Math.random() * 1.5;
+                        px = (Math.random() - 0.5) * 30;
+                        pz = -4.0 - Math.random() * 22;
+                    }
+                    pAttr.setXYZ(i, px, py, pz);
+                }
+                pAttr.needsUpdate = true;
+            }
+
+            // 5. Indoor Dust Motes & Rising Matcha Steam
+            if (dustMotesPoints) {
+                const dAttr = dustMotesPoints.geometry.attributes.position;
+                for (let i = 0; i < dAttr.count; i++) {
+                    let y = dAttr.getY(i) + Math.sin(elapsed * 0.6 + i) * 0.0016;
+                    if (y > 3.2) y = 0.25;
+                    dAttr.setY(i, y);
+                }
+                dAttr.needsUpdate = true;
+            }
+
+            if (incenseSmokePoints) {
+                const sAttr = incenseSmokePoints.geometry.attributes.position;
+                for (let i = 0; i < sAttr.count; i++) {
+                    let sy = sAttr.getY(i) + dt * 0.14;
+                    let sx = 0.52 + Math.sin(elapsed * 1.8 + i) * 0.025;
+                    if (sy > 0.95) sy = 0.48;
+                    sAttr.setY(i, sy);
+                    sAttr.setX(i, sx);
+                }
+                sAttr.needsUpdate = true;
+            }
+
+            // 6. Gentle Bamboo & Sakura Canopy Sway
+            for (let i = 0; i < swayingBamboo.length; i++) {
+                const item = swayingBamboo[i];
+                item.mesh.rotation.z = Math.sin(elapsed * 1.1 + item.phase) * item.amp;
+                item.mesh.rotation.x = Math.cos(elapsed * 0.8 + item.phase) * item.amp * 0.6;
+            }
+
+            if (cloudsGroup) {
+                cloudsGroup.children.forEach((cloud, idx) => {
+                    cloud.position.x += dt * (0.2 + (idx % 3) * 0.07);
+                    if (cloud.position.x > 70) cloud.position.x = -70;
+                });
+            }
+
+            updateInteractiveHover();
+            renderer.render(scene, camera);
+        }
+
+        window.onload = function () {
+            initScene();
+            renderer.setAnimationLoop(animateLoop);
+        };
+    </script>
+</body>
+</html>

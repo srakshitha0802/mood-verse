@@ -1,0 +1,1778 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Eye,
+  EyeOff,
+  Undo2,
+  RotateCcw,
+  Compass,
+  BookOpen,
+  Star,
+  Plus,
+  Check,
+  ChevronRight,
+  ChevronLeft,
+  Sliders,
+  X,
+  Palette,
+  Wand2
+} from 'lucide-react';
+
+// ============================================================================
+// CONSTANTS, SKY PALETTES & HANDCRAFTED CONSTELLATION BLUEPRINTS
+// ============================================================================
+
+const STORAGE_KEY = 'lumina_loom_celestial_atlas_v1';
+
+// Soothing F Lydian / C Major Pentatonic Celestial Harp Scale (Hz)
+const CELESTIAL_NOTES = [
+  261.63, // C4
+  293.66, // D4
+  329.63, // E4
+  392.00, // G4
+  440.00, // A4
+  493.88, // B4 (Lydian shimmer)
+  523.25, // C5
+  587.33, // D5
+  659.25, // E5
+  783.99, // G5
+  880.00, // A5
+  987.77  // B5
+];
+
+const STAR_HUES = [
+  { id: 'rose', name: 'Rose Quartz', core: '#fff1f5', glow: '#ff85b3' },
+  { id: 'sapphire', name: 'Ice Sapphire', core: '#f0f7ff', glow: '#84adeb' },
+  { id: 'amber', name: 'Warm Amber', core: '#fffbeb', glow: '#fcd34d' },
+  { id: 'pearl', name: 'Moonstone Pearl', core: '#ffffff', glow: '#e2e8f0' }
+];
+
+const SKY_THEMES = {
+  midnightRose: {
+    id: 'midnightRose',
+    name: 'Midnight Rose',
+    bgTop: '#120718',
+    bgMid: '#1a0b1e',
+    bgBottom: '#261132',
+    nebula1: 'rgba(255, 133, 179, 0.09)',
+    nebula2: 'rgba(168, 85, 247, 0.08)',
+    threadPrimary: '#ff85b3',
+    threadHighlight: '#fce7f3',
+    threadGlow: 'rgba(255, 133, 179, 0.55)',
+    guideColor: 'rgba(252, 231, 243, 0.16)',
+    starHalo: '#ff85b3',
+    silhouetteFill: 'rgba(255, 133, 179, 0.10)',
+    silhouetteStroke: 'rgba(252, 231, 243, 0.35)',
+    pillAccent: 'bg-pink-500/20 border-pink-300/30 text-pink-100'
+  },
+  glacialAurora: {
+    id: 'glacialAurora',
+    name: 'Glacial Aurora',
+    bgTop: '#050d1f',
+    bgMid: '#091936',
+    bgBottom: '#0f2852',
+    nebula1: 'rgba(132, 173, 235, 0.11)',
+    nebula2: 'rgba(56, 189, 248, 0.08)',
+    threadPrimary: '#84adeb',
+    threadHighlight: '#d3e5fd',
+    threadGlow: 'rgba(132, 173, 235, 0.55)',
+    guideColor: 'rgba(211, 229, 253, 0.16)',
+    starHalo: '#84adeb',
+    silhouetteFill: 'rgba(132, 173, 235, 0.11)',
+    silhouetteStroke: 'rgba(211, 229, 253, 0.36)',
+    pillAccent: 'bg-sky-500/20 border-sky-300/30 text-sky-100'
+  },
+  solsticeAmber: {
+    id: 'solsticeAmber',
+    name: 'Solstice Amber',
+    bgTop: '#140c1c',
+    bgMid: '#1e1428',
+    bgBottom: '#2e1d36',
+    nebula1: 'rgba(252, 211, 77, 0.09)',
+    nebula2: 'rgba(244, 114, 182, 0.07)',
+    threadPrimary: '#fcd34d',
+    threadHighlight: '#fef3c7',
+    threadGlow: 'rgba(252, 211, 77, 0.55)',
+    guideColor: 'rgba(254, 243, 199, 0.16)',
+    starHalo: '#fcd34d',
+    silhouetteFill: 'rgba(252, 211, 77, 0.10)',
+    silhouetteStroke: 'rgba(254, 243, 199, 0.35)',
+    pillAccent: 'bg-amber-500/20 border-amber-300/30 text-amber-100'
+  }
+};
+
+// 8 Handcrafted Symmetrical Constellations (Normalized -1..1 coordinates)
+const CONSTELLATIONS = [
+  {
+    id: 'celestial_diamond',
+    name: 'Starlight Compass',
+    subtitle: 'First Light of Dusk',
+    lore: 'A quiet four-pointed beacon guiding wandering travelers across the velvet horizon.',
+    stars: [
+      { id: 0, x: 0, y: -0.62, note: 6, hue: 'pearl' },
+      { id: 1, x: 0.54, y: 0, note: 4, hue: 'rose' },
+      { id: 2, x: 0, y: 0.62, note: 2, hue: 'pearl' },
+      { id: 3, x: -0.54, y: 0, note: 4, hue: 'sapphire' },
+      { id: 4, x: 0, y: 0, note: 8, hue: 'amber' }
+    ],
+    edges: [
+      [0, 1], [1, 2], [2, 3], [3, 0],
+      [0, 4], [1, 4], [2, 4], [3, 4]
+    ],
+    silhouette: [
+      [0, -0.62], [0.54, 0], [0, 0.62], [-0.54, 0]
+    ]
+  },
+  {
+    id: 'crescent_lute',
+    name: 'Moonlit Crescent',
+    subtitle: 'Song of the Silver Tide',
+    lore: 'Curved like an ancient celestial harp, its strings hum whenever solar winds drift past.',
+    stars: [
+      { id: 0, x: 0.24, y: -0.68, note: 9, hue: 'pearl' },
+      { id: 1, x: -0.22, y: -0.45, note: 7, hue: 'sapphire' },
+      { id: 2, x: -0.42, y: 0, note: 5, hue: 'pearl' },
+      { id: 3, x: -0.22, y: 0.45, note: 3, hue: 'sapphire' },
+      { id: 4, x: 0.24, y: 0.68, note: 1, hue: 'pearl' },
+      { id: 5, x: -0.05, y: 0.24, note: 4, hue: 'rose' },
+      { id: 6, x: -0.14, y: 0, note: 6, hue: 'amber' },
+      { id: 7, x: -0.05, y: -0.24, note: 8, hue: 'rose' }
+    ],
+    edges: [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [4, 5], [5, 6], [6, 7], [7, 0]
+    ],
+    silhouette: [
+      [0.24, -0.68], [-0.22, -0.45], [-0.42, 0], [-0.22, 0.45],
+      [0.24, 0.68], [-0.05, 0.24], [-0.14, 0], [-0.05, -0.24]
+    ]
+  },
+  {
+    id: 'lotus_bloom',
+    name: 'Nebula Lotus',
+    subtitle: 'Blossom of Stillness',
+    lore: 'Petals of folded starlight open slowly at midnight, releasing peaceful dreams into the ether.',
+    stars: [
+      { id: 0, x: 0, y: 0.35, note: 0, hue: 'amber' },
+      { id: 1, x: 0, y: -0.62, note: 8, hue: 'rose' },
+      { id: 2, x: -0.34, y: -0.18, note: 5, hue: 'pearl' },
+      { id: 3, x: 0.34, y: -0.18, note: 5, hue: 'pearl' },
+      { id: 4, x: -0.66, y: 0.12, note: 3, hue: 'rose' },
+      { id: 5, x: 0.66, y: 0.12, note: 3, hue: 'rose' },
+      { id: 6, x: -0.32, y: 0.56, note: 2, hue: 'sapphire' },
+      { id: 7, x: 0.32, y: 0.56, note: 2, hue: 'sapphire' }
+    ],
+    edges: [
+      [0, 2], [2, 1], [1, 3], [3, 0],
+      [0, 4], [4, 2], [0, 5], [5, 3],
+      [0, 6], [6, 4], [0, 7], [7, 5]
+    ],
+    silhouette: [
+      [0, 0.58], [-0.32, 0.56], [-0.66, 0.12], [-0.34, -0.18],
+      [0, -0.62], [0.34, -0.18], [0.66, 0.12], [0.32, 0.56]
+    ]
+  },
+  {
+    id: 'origami_crane',
+    name: 'Astral Crane',
+    subtitle: 'Messenger of Peace',
+    lore: 'Folded from silver twilight, this celestial bird glides effortlessly between distant galaxies.',
+    stars: [
+      { id: 0, x: -0.72, y: -0.15, note: 9, hue: 'pearl' }, // Beak tip
+      { id: 1, x: -0.45, y: -0.24, note: 7, hue: 'amber' }, // Head
+      { id: 2, x: -0.24, y: 0.12, note: 4, hue: 'rose' },   // Chest
+      { id: 3, x: 0.04, y: -0.66, note: 10, hue: 'sapphire' }, // Upper wing apex
+      { id: 4, x: 0.16, y: 0.06, note: 5, hue: 'pearl' },   // Body center
+      { id: 5, x: 0.02, y: 0.62, note: 2, hue: 'sapphire' }, // Lower wing apex
+      { id: 6, x: 0.44, y: 0.16, note: 3, hue: 'rose' },    // Tail base
+      { id: 7, x: 0.74, y: -0.44, note: 8, hue: 'pearl' }   // Tail tip
+    ],
+    edges: [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [2, 4], [2, 5], [5, 4], [4, 6], [6, 7]
+    ],
+    silhouette: [
+      [-0.72, -0.15], [-0.45, -0.24], [-0.24, 0.12], [0.02, 0.62],
+      [0.16, 0.06], [0.44, 0.16], [0.74, -0.44], [0.32, -0.05], [0.04, -0.66]
+    ]
+  },
+  {
+    id: 'celestial_fox',
+    name: 'Kitsune of Aurora',
+    subtitle: 'Guardian of Twilight',
+    lore: 'A gentle spirit fox whose luminous tail paints ribbons of aurora across the polar sky.',
+    stars: [
+      { id: 0, x: 0, y: 0.48, note: 2, hue: 'amber' },      // Nose
+      { id: 1, x: -0.38, y: 0.08, note: 4, hue: 'rose' },    // Left cheek
+      { id: 2, x: 0.38, y: 0.08, note: 4, hue: 'rose' },     // Right cheek
+      { id: 3, x: -0.52, y: -0.56, note: 8, hue: 'pearl' },  // Left ear tip
+      { id: 4, x: -0.16, y: -0.24, note: 6, hue: 'amber' },  // Left brow
+      { id: 5, x: 0.16, y: -0.24, note: 6, hue: 'amber' },   // Right brow
+      { id: 6, x: 0.52, y: -0.56, note: 8, hue: 'pearl' },   // Right ear tip
+      { id: 7, x: 0, y: 0.08, note: 7, hue: 'sapphire' }     // Third-eye star
+    ],
+    edges: [
+      [0, 1], [1, 3], [3, 4], [4, 5],
+      [5, 6], [6, 2], [2, 0],
+      [1, 7], [2, 7], [4, 7], [5, 7], [0, 7]
+    ],
+    silhouette: [
+      [0, 0.48], [-0.38, 0.08], [-0.52, -0.56], [-0.16, -0.24],
+      [0.16, -0.24], [0.52, -0.56], [0.38, 0.08]
+    ]
+  },
+  {
+    id: 'snow_owl',
+    name: 'Stargazer Owl',
+    subtitle: 'Watcher of the Quiet Hours',
+    lore: 'Perched upon an invisible branch of stardust, seeing clarity through the deepest night.',
+    stars: [
+      { id: 0, x: -0.34, y: -0.56, note: 8, hue: 'pearl' },  // Left ear tuft
+      { id: 1, x: 0, y: -0.38, note: 6, hue: 'amber' },      // Crown
+      { id: 2, x: 0.34, y: -0.56, note: 8, hue: 'pearl' },   // Right ear tuft
+      { id: 3, x: -0.22, y: -0.22, note: 7, hue: 'sapphire' }, // Left eye
+      { id: 4, x: 0.22, y: -0.22, note: 7, hue: 'sapphire' },  // Right eye
+      { id: 5, x: 0, y: -0.06, note: 5, hue: 'amber' },      // Beak
+      { id: 6, x: -0.44, y: 0.16, note: 3, hue: 'rose' },    // Left wing
+      { id: 7, x: 0.44, y: 0.16, note: 3, hue: 'rose' },     // Right wing
+      { id: 8, x: 0, y: 0.62, note: 1, hue: 'pearl' }        // Tail feather
+    ],
+    edges: [
+      [0, 1], [1, 2], [0, 3], [3, 1], [1, 4], [4, 2],
+      [3, 5], [4, 5], [3, 6], [4, 7], [6, 8], [7, 8], [5, 8]
+    ],
+    silhouette: [
+      [-0.34, -0.56], [0, -0.38], [0.34, -0.56],
+      [0.44, 0.16], [0, 0.62], [-0.44, 0.16]
+    ]
+  },
+  {
+    id: 'sacred_hexagram',
+    name: 'Harmonic Mandala',
+    subtitle: 'Sacred Symmetry',
+    lore: 'Interlocking triangles of dawn and dusk balanced in effortless celestial harmony.',
+    stars: [
+      { id: 0, x: 0, y: -0.68, note: 9, hue: 'amber' },
+      { id: 1, x: 0.58, y: 0.34, note: 5, hue: 'rose' },
+      { id: 2, x: -0.58, y: 0.34, note: 5, hue: 'rose' },
+      { id: 3, x: 0, y: 0.68, note: 2, hue: 'sapphire' },
+      { id: 4, x: 0.58, y: -0.34, note: 7, hue: 'pearl' },
+      { id: 5, x: -0.58, y: -0.34, note: 7, hue: 'pearl' },
+      { id: 6, x: 0, y: 0, note: 11, hue: 'amber' }
+    ],
+    edges: [
+      [0, 1], [1, 2], [2, 0],
+      [3, 4], [4, 5], [5, 3],
+      [0, 6], [3, 6]
+    ],
+    silhouette: [
+      [0, -0.68], [0.58, -0.34], [0.58, 0.34],
+      [0, 0.68], [-0.58, 0.34], [-0.58, -0.34]
+    ]
+  },
+  {
+    id: 'spiral_galaxy',
+    name: 'Andromeda Spiral',
+    subtitle: 'Infinite Stardust',
+    lore: 'A swirling river of a billion quiet suns rotating in slow, hypnotic grace.',
+    stars: [
+      { id: 0, x: 0, y: 0, note: 6, hue: 'amber' },
+      { id: 1, x: 0.18, y: -0.14, note: 7, hue: 'pearl' },
+      { id: 2, x: 0.42, y: 0.06, note: 8, hue: 'rose' },
+      { id: 3, x: 0.34, y: 0.44, note: 9, hue: 'sapphire' },
+      { id: 4, x: -0.14, y: 0.64, note: 10, hue: 'pearl' },
+      { id: 5, x: -0.18, y: 0.14, note: 5, hue: 'pearl' },
+      { id: 6, x: -0.42, y: -0.06, note: 4, hue: 'rose' },
+      { id: 7, x: -0.34, y: -0.44, note: 3, hue: 'sapphire' },
+      { id: 8, x: 0.14, y: -0.64, note: 2, hue: 'pearl' }
+    ],
+    edges: [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [0, 5], [5, 6], [6, 7], [7, 8]
+    ],
+    silhouette: [
+      [0.14, -0.64], [0.42, 0.06], [0.34, 0.44], [-0.14, 0.64],
+      [-0.42, -0.06], [-0.34, -0.44]
+    ]
+  }
+];
+
+function edgeKey(a, b) {
+  return a < b ? `${a}-${b}` : `${b}-${a}`;
+}
+
+// ============================================================================
+// PROCEDURAL HARMONIC CELESTA & COSMIC PAD WEB AUDIO ENGINE
+// ============================================================================
+
+class LuminaAudioEngine {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+    this.musicVol = 0.6;
+    this.padVol = 0.45;
+    this.padGain = null;
+    this.padFilter = null;
+    this.initialized = false;
+  }
+
+  init() {
+    if (this.initialized) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      this.ctx = new AudioCtx();
+
+      // Warm Fmaj9 Cosmic Pad Drone (F2 + C3 + A3 + E4)
+      const freqs = [87.31, 130.81, 220.0, 329.63];
+      this.padFilter = this.ctx.createBiquadFilter();
+      this.padFilter.type = 'lowpass';
+      this.padFilter.frequency.value = 340;
+      this.padFilter.Q.value = 0.8;
+
+      this.padGain = this.ctx.createGain();
+      this.padGain.gain.value = this.muted ? 0 : this.padVol * 0.055;
+
+      freqs.forEach((f, idx) => {
+        const osc = this.ctx.createOscillator();
+        const subGain = this.ctx.createGain();
+        osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+        osc.frequency.value = f;
+        // Subtle detune for lush stereo-like warmth
+        osc.detune.value = (idx - 1.5) * 4;
+        subGain.gain.value = idx === 0 ? 0.42 : 0.22;
+
+        osc.connect(subGain);
+        subGain.connect(this.padFilter);
+        osc.start();
+      });
+
+      this.padFilter.connect(this.padGain);
+      this.padGain.connect(this.ctx.destination);
+      this.initialized = true;
+    } catch (_) {
+      // Ignore restricted audio contexts
+    }
+  }
+
+  setMuted(muted) {
+    this.muted = muted;
+    this.updatePadVolume();
+  }
+
+  setVolumes(musicVol, padVol) {
+    this.musicVol = musicVol;
+    this.padVol = padVol;
+    this.updatePadVolume();
+  }
+
+  updatePadVolume() {
+    if (!this.initialized || !this.ctx || !this.padGain) return;
+    const now = this.ctx.currentTime;
+    const target = this.muted ? 0.0001 : Math.max(0.0001, this.padVol * 0.055);
+    this.padGain.gain.setTargetAtTime(target, now, 0.25);
+  }
+
+  // Pluck a crystal celesta / harp note with shimmering octave harmonic
+  pluckNote(noteIndex = 0, velocity = 0.75) {
+    if (this.muted || this.musicVol <= 0.01) return;
+    this.init();
+    if (!this.ctx) return;
+
+    try {
+      const now = this.ctx.currentTime;
+      const freq = CELESTIAL_NOTES[Math.abs(noteIndex) % CELESTIAL_NOTES.length];
+
+      const fundamental = this.ctx.createOscillator();
+      const shimmer = this.ctx.createOscillator();
+      const env = this.ctx.createGain();
+      const shimmerGain = this.ctx.createGain();
+
+      fundamental.type = 'sine';
+      fundamental.frequency.setValueAtTime(freq, now);
+
+      shimmer.type = 'triangle';
+      shimmer.frequency.setValueAtTime(freq * 2.0, now);
+      shimmerGain.gain.setValueAtTime(0.18, now);
+      shimmerGain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+
+      const peak = this.musicVol * 0.14 * Math.max(0.25, Math.min(1.0, velocity));
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(peak, now + 0.018);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 2.2);
+
+      fundamental.connect(env);
+      shimmer.connect(shimmerGain);
+      shimmerGain.connect(env);
+      env.connect(this.ctx.destination);
+
+      fundamental.start(now);
+      shimmer.start(now);
+      fundamental.stop(now + 2.3);
+      shimmer.stop(now + 2.3);
+    } catch (_) {
+      // Ignore scheduling issues
+    }
+  }
+
+  // Ascending Lydian harp arpeggio upon completing a constellation
+  playAwakeningArpeggio() {
+    if (this.muted || this.musicVol <= 0.01) return;
+    this.init();
+    const notes = [0, 2, 4, 5, 6, 8, 9, 11];
+    notes.forEach((n, idx) => {
+      setTimeout(() => {
+        this.pluckNote(n, 0.85);
+      }, idx * 115);
+    });
+  }
+}
+
+const luminaAudio = new LuminaAudioEngine();
+
+// ============================================================================
+// MAIN REACT APPLICATION: LUMINA LOOM
+// ============================================================================
+
+export default function App() {
+  // Game Mode & Navigation State
+  const [mode, setMode] = useState('guided'); // 'guided' | 'freeform'
+  const [constellationIdx, setConstellationIdx] = useState(0);
+  const [themeId, setThemeId] = useState('midnightRose');
+  const [showGuides, setShowGuides] = useState(true);
+  const [zenHideUI, setZenHideUI] = useState(false);
+
+  // Overlays & Drawers
+  const [showAtlas, setShowAtlas] = useState(false);
+  const [showAudioPanel, setShowAudioPanel] = useState(false);
+  const [unlockedIds, setUnlockedIds] = useState([]);
+  const [savedFreeform, setSavedFreeform] = useState([]);
+  const [freeformTitle, setFreeformTitle] = useState('');
+  const [activeHueId, setActiveHueId] = useState('rose');
+
+  // Audio Controls
+  const [muted, setMuted] = useState(false);
+  const [musicVol, setMusicVol] = useState(0.65);
+  const [padVol, setPadVol] = useState(0.45);
+
+  // Live Constellation Status
+  const [statusUI, setStatusUI] = useState({
+    connectedCount: 0,
+    totalRequired: 8,
+    awakened: false,
+    canUndo: false
+  });
+
+  const canvasRef = useRef(null);
+
+  // High-FPS Mutable Simulation State
+  const simRef = useRef({
+    stars: [], // { id, normX, normY, x, y, note, hue, pulse, bloom }
+    connections: [], // { a, b, pluckAmp, pluckPhase, shimmer }
+    ripples: [], // { x, y, r, maxR, alpha, color }
+    particles: [], // { x, y, vx, vy, size, life, maxLife, color }
+    bgStars: [], // Background twinkling starfield
+    shootingStars: [],
+    dragFromId: null,
+    pointer: { x: null, y: null, down: false },
+    hoveredStarId: null,
+    lastStrumEdge: null,
+    awakened: false,
+    awakeningProgress: 0 // 0 -> 1 smooth fade-in of silhouette & golden shimmer
+  });
+
+  // Load persisted Celestial Atlas & Freeform snapshots from localStorage
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.unlockedIds)) setUnlockedIds(parsed.unlockedIds);
+        if (Array.isArray(parsed.savedFreeform)) setSavedFreeform(parsed.savedFreeform);
+      }
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const persistAtlas = useCallback((nextUnlocked, nextFreeform) => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          unlockedIds: nextUnlocked,
+          savedFreeform: nextFreeform
+        })
+      );
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  // Load a Guided Constellation or initialize Freeform Stargazer sky
+  const loadPattern = useCallback((targetMode, idx) => {
+    const sim = simRef.current;
+    sim.connections = [];
+    sim.ripples = [];
+    sim.dragFromId = null;
+    sim.awakened = false;
+    sim.awakeningProgress = 0;
+
+    if (targetMode === 'guided') {
+      const blueprint = CONSTELLATIONS[idx % CONSTELLATIONS.length];
+      sim.stars = blueprint.stars.map((s) => ({
+        id: s.id,
+        normX: s.x,
+        normY: s.y,
+        x: 0,
+        y: 0,
+        note: s.note,
+        hue: s.hue,
+        pulse: Math.random() * Math.PI * 2,
+        bloom: 0
+      }));
+      setStatusUI({
+        connectedCount: 0,
+        totalRequired: blueprint.edges.length,
+        awakened: false,
+        canUndo: false
+      });
+    } else {
+      // Seed 5 welcoming starter stars in Freeform mode
+      const starter = [
+        { id: 0, normX: -0.22, normY: -0.18, note: 4, hue: 'rose' },
+        { id: 1, normX: 0.22, normY: -0.18, note: 6, hue: 'sapphire' },
+        { id: 2, normX: 0.30, normY: 0.20, note: 8, hue: 'amber' },
+        { id: 3, normX: 0, normY: 0.36, note: 5, hue: 'pearl' },
+        { id: 4, normX: -0.30, normY: 0.20, note: 2, hue: 'rose' }
+      ];
+      sim.stars = starter.map((s) => ({
+        ...s,
+        x: 0,
+        y: 0,
+        pulse: Math.random() * Math.PI * 2,
+        bloom: 0.4
+      }));
+      setStatusUI({
+        connectedCount: 0,
+        totalRequired: 0,
+        awakened: false,
+        canUndo: false
+      });
+    }
+  }, []);
+
+  // Initialize pattern whenever mode or constellation index changes
+  useEffect(() => {
+    loadPattern(mode, constellationIdx);
+  }, [mode, constellationIdx, loadPattern]);
+
+  const toggleMute = useCallback(() => {
+    luminaAudio.init();
+    setMuted((prev) => {
+      const next = !prev;
+      luminaAudio.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const handleVolumeUpdate = (nextMusic, nextPad) => {
+    luminaAudio.init();
+    setMusicVol(nextMusic);
+    setPadVol(nextPad);
+    luminaAudio.setVolumes(nextMusic, nextPad);
+  };
+
+  // Undo last woven thread (or remove last planted freeform star if no threads)
+  const handleUndo = useCallback(() => {
+    const sim = simRef.current;
+    if (sim.connections.length > 0) {
+      sim.connections.pop();
+      sim.awakened = false;
+      sim.awakeningProgress = 0;
+      luminaAudio.pluckNote(2, 0.4);
+      const blueprint = CONSTELLATIONS[constellationIdx];
+      setStatusUI({
+        connectedCount: sim.connections.length,
+        totalRequired: mode === 'guided' ? blueprint.edges.length : 0,
+        awakened: false,
+        canUndo: sim.connections.length > 0 || (mode === 'freeform' && sim.stars.length > 0)
+      });
+    } else if (mode === 'freeform' && sim.stars.length > 0) {
+      sim.stars.pop();
+      luminaAudio.pluckNote(0, 0.35);
+      setStatusUI((prev) => ({
+        ...prev,
+        canUndo: sim.stars.length > 0
+      }));
+    }
+  }, [constellationIdx, mode]);
+
+  const handleResetPattern = useCallback(() => {
+    luminaAudio.init();
+    luminaAudio.pluckNote(1, 0.45);
+    if (mode === 'guided') {
+      loadPattern('guided', constellationIdx);
+    } else {
+      simRef.current.stars = [];
+      simRef.current.connections = [];
+      simRef.current.awakened = false;
+      simRef.current.awakeningProgress = 0;
+      setStatusUI({
+        connectedCount: 0,
+        totalRequired: 0,
+        awakened: false,
+        canUndo: false
+      });
+    }
+  }, [mode, constellationIdx, loadPattern]);
+
+  const handleSaveFreeformConstellation = () => {
+    const sim = simRef.current;
+    if (sim.stars.length < 2) return;
+    const title = freeformTitle.trim() || `Custom Starlight #${savedFreeform.length + 1}`;
+    const entry = {
+      id: `custom_${Date.now()}`,
+      name: title,
+      stars: sim.stars.map((s) => ({
+        id: s.id,
+        x: s.normX,
+        y: s.normY,
+        note: s.note,
+        hue: s.hue
+      })),
+      edges: sim.connections.map((c) => [c.a, c.b]),
+      date: new Date().toLocaleDateString()
+    };
+    const nextList = [entry, ...savedFreeform].slice(0, 12);
+    setSavedFreeform(nextList);
+    persistAtlas(unlockedIds, nextList);
+    setFreeformTitle('');
+    sim.awakened = true;
+    luminaAudio.playAwakeningArpeggio();
+  };
+
+  // Helper: Spawn starlight ripple & particle burst
+  const emitStarBloom = useCallback((x, y, color, count = 14) => {
+    const sim = simRef.current;
+    sim.ripples.push({
+      x,
+      y,
+      r: 6,
+      maxR: 110,
+      alpha: 0.75,
+      color
+    });
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+      const spd = 25 + Math.random() * 65;
+      sim.particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        size: 1.5 + Math.random() * 2.5,
+        life: 0.7 + Math.random() * 0.5,
+        maxLife: 1.2,
+        color
+      });
+    }
+  }, []);
+
+  // Attempt to weave a silk light-thread between star A and star B
+  const tryConnectStars = useCallback(
+    (idA, idB) => {
+      if (idA === null || idB === null || idA === idB) return false;
+      const sim = simRef.current;
+      const key = edgeKey(idA, idB);
+
+      // Check if already connected
+      const existing = sim.connections.find((c) => edgeKey(c.a, c.b) === key);
+      if (existing) {
+        // Gently pluck existing string
+        existing.pluckAmp = 14;
+        existing.pluckPhase = 0;
+        const starB = sim.stars.find((s) => s.id === idB);
+        if (starB) luminaAudio.pluckNote(starB.note, 0.55);
+        return false;
+      }
+
+      const starA = sim.stars.find((s) => s.id === idA);
+      const starB = sim.stars.find((s) => s.id === idB);
+      if (!starA || !starB) return false;
+
+      if (mode === 'guided') {
+        const blueprint = CONSTELLATIONS[constellationIdx];
+        const validEdge = blueprint.edges.some(([ea, eb]) => edgeKey(ea, eb) === key);
+
+        if (!validEdge) {
+          // Gentle soft-dissolve shimmer (no harsh error buzzer!)
+          luminaAudio.pluckNote(0, 0.25);
+          return false;
+        }
+
+        sim.connections.push({
+          a: idA,
+          b: idB,
+          pluckAmp: 18,
+          pluckPhase: 0,
+          shimmer: 1.0
+        });
+        starA.bloom = 1.0;
+        starB.bloom = 1.0;
+        luminaAudio.pluckNote(starB.note, 0.85);
+        emitStarBloom(starB.x, starB.y, SKY_THEMES[themeId].threadHighlight, 16);
+
+        // Check if full constellation is awakened!
+        const isComplete = sim.connections.length >= blueprint.edges.length;
+        if (isComplete && !sim.awakened) {
+          sim.awakened = true;
+          luminaAudio.playAwakeningArpeggio();
+          sim.stars.forEach((st) => {
+            st.bloom = 1.2;
+            emitStarBloom(st.x, st.y, SKY_THEMES[themeId].threadPrimary, 10);
+          });
+
+          setUnlockedIds((prev) => {
+            if (prev.includes(blueprint.id)) return prev;
+            const updated = [...prev, blueprint.id];
+            persistAtlas(updated, savedFreeform);
+            return updated;
+          });
+        }
+
+        setStatusUI({
+          connectedCount: sim.connections.length,
+          totalRequired: blueprint.edges.length,
+          awakened: isComplete,
+          canUndo: sim.connections.length > 0
+        });
+        return true;
+      } else {
+        // Freeform Stargazer: Any two stars can be woven freely!
+        sim.connections.push({
+          a: idA,
+          b: idB,
+          pluckAmp: 18,
+          pluckPhase: 0,
+          shimmer: 1.0
+        });
+        starA.bloom = 1.0;
+        starB.bloom = 1.0;
+        luminaAudio.pluckNote(starB.note, 0.8);
+        emitStarBloom(starB.x, starB.y, SKY_THEMES[themeId].threadHighlight, 14);
+
+        setStatusUI({
+          connectedCount: sim.connections.length,
+          totalRequired: 0,
+          awakened: false,
+          canUndo: true
+        });
+        return true;
+      }
+    },
+    [mode, constellationIdx, themeId, emitStarBloom, persistAtlas, savedFreeform]
+  );
+
+  // ==========================================================================
+  // 60 FPS REQUESTANIMATIONFRAME CELESTIAL SKY RENDER & PHYSICS LOOP
+  // ==========================================================================
+  useEffect(() => {
+    let animId;
+    let lastTime = performance.now();
+
+    const loop = (now) => {
+      const rawDt = (now - lastTime) / 1000;
+      lastTime = now;
+      const dt = Math.min(rawDt, 0.05);
+      const timeSec = now / 1000;
+
+      const canvas = canvasRef.current;
+      const sim = simRef.current;
+      const theme = SKY_THEMES[themeId];
+
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rect = canvas.getBoundingClientRect();
+        const width = Math.max(320, rect.width);
+        const height = Math.max(420, rect.height);
+
+        if (
+          canvas.width !== Math.round(width * dpr) ||
+          canvas.height !== Math.round(height * dpr)
+        ) {
+          canvas.width = Math.round(width * dpr);
+          canvas.height = Math.round(height * dpr);
+        }
+
+        // Lazy-initialize distant twinkling starfield
+        if (sim.bgStars.length === 0) {
+          for (let i = 0; i < 160; i++) {
+            sim.bgStars.push({
+              nx: Math.random(),
+              ny: Math.random(),
+              size: 0.6 + Math.random() * 1.8,
+              phase: Math.random() * Math.PI * 2,
+              speed: 0.8 + Math.random() * 2.2,
+              tint: i % 5 === 0 ? '#fce7f3' : i % 7 === 0 ? '#d3e5fd' : '#ffffff'
+            });
+          }
+        }
+
+        // Occasional serene shooting star
+        if (Math.random() < dt * 0.22 && sim.shootingStars.length < 2) {
+          sim.shootingStars.push({
+            x: width * (0.15 + Math.random() * 0.7),
+            y: height * (0.06 + Math.random() * 0.28),
+            vx: (Math.random() > 0.5 ? 1 : -1) * (240 + Math.random() * 140),
+            vy: 90 + Math.random() * 75,
+            life: 0.85,
+            maxLife: 0.85
+          });
+        }
+
+        // Map normalized (-1..1) star coordinates onto responsive sky stage
+        const stageRadius = Math.min(width * 0.42, height * 0.34);
+        const centerX = width * 0.5;
+        const centerY = height * 0.49;
+
+        sim.stars.forEach((s) => {
+          s.x = centerX + s.normX * stageRadius;
+          s.y = centerY + s.normY * stageRadius;
+          s.pulse += dt * 2.4;
+          if (s.bloom > 0) {
+            s.bloom = Math.max(0, s.bloom - dt * 0.85);
+          }
+        });
+
+        // Update elastic harp string vibrations
+        sim.connections.forEach((c) => {
+          if (c.pluckAmp > 0.05) {
+            c.pluckPhase += dt * 28;
+            c.pluckAmp *= Math.pow(0.06, dt);
+          } else {
+            c.pluckAmp = 0;
+          }
+          if (c.shimmer > 0) {
+            c.shimmer = Math.max(0, c.shimmer - dt * 0.9);
+          }
+        });
+
+        // Update Awakening fade-in
+        if (sim.awakened && sim.awakeningProgress < 1) {
+          sim.awakeningProgress = Math.min(1, sim.awakeningProgress + dt * 0.65);
+        }
+
+        // Update ripples, particles & shooting stars
+        sim.ripples.forEach((r) => {
+          r.r += 75 * dt;
+          r.alpha = Math.max(0, 0.72 * (1 - r.r / r.maxR));
+        });
+        sim.ripples = sim.ripples.filter((r) => r.r < r.maxR);
+
+        sim.particles.forEach((p) => {
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vx *= Math.pow(0.25, dt);
+          p.vy *= Math.pow(0.25, dt);
+          p.life -= dt;
+        });
+        sim.particles = sim.particles.filter((p) => p.life > 0);
+
+        sim.shootingStars.forEach((ss) => {
+          ss.x += ss.vx * dt;
+          ss.y += ss.vy * dt;
+          ss.life -= dt;
+        });
+        sim.shootingStars = sim.shootingStars.filter((ss) => ss.life > 0);
+
+        // ====================================================================
+        // RENDER CELESTIAL CANVAS
+        // ====================================================================
+        ctx.save();
+        ctx.scale(dpr, dpr);
+
+        // 1. Deep Velvet Twilight Sky Gradient
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
+        skyGrad.addColorStop(0, theme.bgTop);
+        skyGrad.addColorStop(0.55, theme.bgMid);
+        skyGrad.addColorStop(1, theme.bgBottom);
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, width, height);
+
+        // 2. Soft Procedural Nebula Clouds
+        const neb1 = ctx.createRadialGradient(
+          width * 0.32 + Math.sin(timeSec * 0.15) * 35,
+          height * 0.38,
+          20,
+          width * 0.32,
+          height * 0.38,
+          Math.max(width, height) * 0.45
+        );
+        neb1.addColorStop(0, theme.nebula1);
+        neb1.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = neb1;
+        ctx.fillRect(0, 0, width, height);
+
+        const neb2 = ctx.createRadialGradient(
+          width * 0.70 + Math.cos(timeSec * 0.12) * 35,
+          height * 0.62,
+          20,
+          width * 0.70,
+          height * 0.62,
+          Math.max(width, height) * 0.42
+        );
+        neb2.addColorStop(0, theme.nebula2);
+        neb2.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = neb2;
+        ctx.fillRect(0, 0, width, height);
+
+        // 3. Distant Twinkling Starfield
+        sim.bgStars.forEach((bs) => {
+          const alpha = 0.25 + 0.65 * (0.5 + 0.5 * Math.sin(timeSec * bs.speed + bs.phase));
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = bs.tint;
+          ctx.beginPath();
+          ctx.arc(bs.nx * width, bs.ny * height, bs.size, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
+
+        // 4. Gentle Shooting Stars
+        sim.shootingStars.forEach((ss) => {
+          const ratio = ss.life / ss.maxLife;
+          ctx.save();
+          ctx.globalAlpha = Math.sin(ratio * Math.PI) * 0.75;
+          const tailGrad = ctx.createLinearGradient(
+            ss.x,
+            ss.y,
+            ss.x - ss.vx * 0.22,
+            ss.y - ss.vy * 0.22
+          );
+          tailGrad.addColorStop(0, '#ffffff');
+          tailGrad.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.strokeStyle = tailGrad;
+          ctx.lineWidth = 2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(ss.x, ss.y);
+          ctx.lineTo(ss.x - ss.vx * 0.22, ss.y - ss.vy * 0.22);
+          ctx.stroke();
+          ctx.restore();
+        });
+
+        // 5. Ethereal Awakening Silhouette (fades in when constellation completes!)
+        if (mode === 'guided' && sim.awakeningProgress > 0) {
+          const blueprint = CONSTELLATIONS[constellationIdx];
+          if (blueprint && blueprint.silhouette) {
+            ctx.save();
+            ctx.globalAlpha = sim.awakeningProgress;
+            ctx.fillStyle = theme.silhouetteFill;
+            ctx.strokeStyle = theme.silhouetteStroke;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            blueprint.silhouette.forEach(([nx, ny], idx) => {
+              const sx = centerX + nx * stageRadius;
+              const sy = centerY + ny * stageRadius;
+              if (idx === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            });
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        // 6. Faint Blueprint Guide Lines (Guided Mode)
+        if (mode === 'guided' && showGuides && !sim.awakened) {
+          const blueprint = CONSTELLATIONS[constellationIdx];
+          ctx.save();
+          ctx.strokeStyle = theme.guideColor;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 7]);
+          blueprint.edges.forEach(([ea, eb]) => {
+            const alreadyConnected = sim.connections.some(
+              (c) => edgeKey(c.a, c.b) === edgeKey(ea, eb)
+            );
+            if (alreadyConnected) return;
+            const sa = sim.stars.find((s) => s.id === ea);
+            const sb = sim.stars.find((s) => s.id === eb);
+            if (!sa || !sb) return;
+            ctx.beginPath();
+            ctx.moveTo(sa.x, sa.y);
+            ctx.lineTo(sb.x, sb.y);
+            ctx.stroke();
+          });
+          ctx.restore();
+        }
+
+        // 7. Woven Luminous Silk Threads (with Elastic Harp Vibration!)
+        sim.connections.forEach((c) => {
+          const sa = sim.stars.find((s) => s.id === c.a);
+          const sb = sim.stars.find((s) => s.id === c.b);
+          if (!sa || !sb) return;
+
+          const mx = (sa.x + sb.x) * 0.5;
+          const my = (sa.y + sb.y) * 0.5;
+          const dx = sb.x - sa.x;
+          const dy = sb.y - sa.y;
+          const len = Math.max(1, Math.hypot(dx, dy));
+          const nx = -dy / len;
+          const ny = dx / len;
+          const offset = Math.sin(c.pluckPhase) * c.pluckAmp;
+          const ctrlX = mx + nx * offset;
+          const ctrlY = my + ny * offset;
+
+          ctx.save();
+          // Outer luminous glow
+          ctx.strokeStyle = theme.threadGlow;
+          ctx.lineWidth = sim.awakened ? 7 : 5 + c.shimmer * 3;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sa.x, sa.y);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, sb.x, sb.y);
+          ctx.stroke();
+
+          // Inner crisp silver-gold silk filament
+          ctx.strokeStyle = sim.awakened ? '#ffffff' : theme.threadHighlight;
+          ctx.lineWidth = sim.awakened ? 2.6 : 2.0;
+          ctx.beginPath();
+          ctx.moveTo(sa.x, sa.y);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, sb.x, sb.y);
+          ctx.stroke();
+          ctx.restore();
+        });
+
+        // 8. Active Elastic Dragging Light-Thread from Selected Star to Pointer
+        if (sim.dragFromId !== null && sim.pointer.x !== null && sim.pointer.y !== null) {
+          const fromStar = sim.stars.find((s) => s.id === sim.dragFromId);
+          if (fromStar) {
+            // Snap gently if hovering near another star
+            const snapStar =
+              sim.hoveredStarId !== null && sim.hoveredStarId !== sim.dragFromId
+                ? sim.stars.find((s) => s.id === sim.hoveredStarId)
+                : null;
+            const targetX = snapStar ? snapStar.x : sim.pointer.x;
+            const targetY = snapStar ? snapStar.y : sim.pointer.y;
+
+            ctx.save();
+            ctx.strokeStyle = theme.threadGlow;
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.moveTo(fromStar.x, fromStar.y);
+            ctx.lineTo(targetX, targetY);
+            ctx.stroke();
+
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(fromStar.x, fromStar.y);
+            ctx.lineTo(targetX, targetY);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        // 9. Starlight Ripples & Sparkle Particles
+        sim.ripples.forEach((r) => {
+          ctx.save();
+          ctx.strokeStyle = r.color;
+          ctx.globalAlpha = r.alpha;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        });
+
+        sim.particles.forEach((p) => {
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
+
+        // 10. Anchor Stars (with Four-Point Diffraction Spikes & Hover/Active Halos)
+        sim.stars.forEach((s) => {
+          const hueObj = STAR_HUES.find((h) => h.id === s.hue) || STAR_HUES[0];
+          const isHovered = sim.hoveredStarId === s.id;
+          const isSelected = sim.dragFromId === s.id;
+          const pulseScale = 1 + Math.sin(s.pulse) * 0.14 + s.bloom * 0.45;
+          const baseR = (isHovered || isSelected ? 8.5 : 6.5) * pulseScale;
+
+          ctx.save();
+          ctx.translate(s.x, s.y);
+
+          // Soft ambient aura
+          const auraR = baseR * (isHovered || isSelected ? 4.4 : 3.2);
+          const aura = ctx.createRadialGradient(0, 0, 1, 0, 0, auraR);
+          aura.addColorStop(0, hueObj.glow);
+          aura.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.globalAlpha = isHovered || isSelected ? 0.78 : 0.45;
+          ctx.fillStyle = aura;
+          ctx.beginPath();
+          ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Selection Ring
+          if (isSelected || isHovered) {
+            ctx.globalAlpha = 0.85;
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(0, 0, baseR * 2.1, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          // Four-Point Celestial Diffraction Starburst
+          ctx.globalAlpha = 0.95;
+          ctx.fillStyle = hueObj.core;
+          const spikeLong = baseR * 2.4;
+          const spikeShort = baseR * 0.42;
+          ctx.beginPath();
+          ctx.moveTo(0, -spikeLong);
+          ctx.quadraticCurveTo(0, 0, spikeLong, 0);
+          ctx.quadraticCurveTo(0, 0, 0, spikeLong);
+          ctx.quadraticCurveTo(0, 0, -spikeLong, 0);
+          ctx.quadraticCurveTo(0, 0, 0, -spikeLong);
+          ctx.fill();
+
+          // Diagonal subtle secondary spikes
+          ctx.rotate(Math.PI / 4);
+          ctx.globalAlpha = 0.55;
+          ctx.beginPath();
+          ctx.moveTo(0, -spikeLong * 0.55);
+          ctx.quadraticCurveTo(0, 0, spikeLong * 0.55, 0);
+          ctx.quadraticCurveTo(0, 0, 0, spikeLong * 0.55);
+          ctx.quadraticCurveTo(0, 0, -spikeLong * 0.55, 0);
+          ctx.quadraticCurveTo(0, 0, 0, -spikeLong * 0.55);
+          ctx.fill();
+
+          // Bright Jewel Core
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(0, 0, spikeShort * 1.35, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.restore();
+        });
+
+        ctx.restore();
+      }
+
+      animId = requestAnimationFrame(loop);
+    };
+
+    animId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(animId);
+  }, [themeId, mode, constellationIdx, showGuides]);
+
+  // ==========================================================================
+  // POINTER & TOUCH INTERACTION (DRAG-TO-WEAVE, TAP-TO-CONNECT & HARP STRUM)
+  // ==========================================================================
+
+  const findStarNear = (x, y, radius = 34) => {
+    const sim = simRef.current;
+    let closest = null;
+    let bestDist = radius;
+    for (const s of sim.stars) {
+      const d = Math.hypot(s.x - x, s.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        closest = s;
+      }
+    }
+    return closest;
+  };
+
+  // Distance from point (px, py) to line segment (ax, ay)-(bx, by) for harp strumming
+  const distToSegment = (px, py, ax, ay, bx, by) => {
+    const l2 = (bx - ax) ** 2 + (by - ay) ** 2;
+    if (l2 === 0) return Math.hypot(px - ax, py - ay);
+    let t = ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / l2;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (ax + t * (bx - ax)), py - (ay + t * (by - ay)));
+  };
+
+  const handlePointerDown = (e) => {
+    if (showAtlas) return;
+    luminaAudio.init();
+    const rect = canvasRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const sim = simRef.current;
+
+    sim.pointer = { x, y, down: true };
+    const hitStar = findStarNear(x, y, 36);
+
+    if (hitStar) {
+      // Support both click-star-to-star AND drag-star-to-star!
+      if (sim.dragFromId !== null && sim.dragFromId !== hitStar.id) {
+        const connected = tryConnectStars(sim.dragFromId, hitStar.id);
+        sim.dragFromId = connected ? hitStar.id : hitStar.id;
+      } else {
+        sim.dragFromId = hitStar.id;
+        hitStar.bloom = 0.7;
+        luminaAudio.pluckNote(hitStar.note, 0.55);
+      }
+    } else if (mode === 'freeform') {
+      // Plant a new luminous star in Freeform Stargazer mode!
+      const width = rect.width;
+      const height = rect.height;
+      const stageRadius = Math.min(width * 0.42, height * 0.34);
+      const normX = (x - width * 0.5) / stageRadius;
+      const normY = (y - height * 0.49) / stageRadius;
+      const nextId = sim.stars.length > 0 ? Math.max(...sim.stars.map((s) => s.id)) + 1 : 0;
+      const note = Math.floor((1 - Math.max(-1, Math.min(1, normY))) * 6) + (nextId % 5);
+
+      const newStar = {
+        id: nextId,
+        normX,
+        normY,
+        x,
+        y,
+        note,
+        hue: activeHueId,
+        pulse: 0,
+        bloom: 1.0
+      };
+      sim.stars.push(newStar);
+      sim.dragFromId = newStar.id;
+      luminaAudio.pluckNote(note, 0.75);
+      const hueObj = STAR_HUES.find((h) => h.id === activeHueId) || STAR_HUES[0];
+      emitStarBloom(x, y, hueObj.glow, 14);
+
+      setStatusUI((prev) => ({
+        ...prev,
+        canUndo: true
+      }));
+    } else {
+      sim.dragFromId = null;
+    }
+  };
+
+  const handlePointerMove = (e) => {
+    if (!canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const sim = simRef.current;
+
+    sim.pointer.x = x;
+    sim.pointer.y = y;
+
+    const hoverStar = findStarNear(x, y, 34);
+    sim.hoveredStarId = hoverStar ? hoverStar.id : null;
+
+    // Continuous drag-weaving across multiple stars seamlessly!
+    if (sim.pointer.down && sim.dragFromId !== null && hoverStar && hoverStar.id !== sim.dragFromId) {
+      const connected = tryConnectStars(sim.dragFromId, hoverStar.id);
+      if (connected) {
+        sim.dragFromId = hoverStar.id;
+      }
+    }
+
+    // Gentle harp strumming when gliding cursor across woven threads
+    if (!sim.pointer.down) {
+      for (const c of sim.connections) {
+        const key = edgeKey(c.a, c.b);
+        const sa = sim.stars.find((s) => s.id === c.a);
+        const sb = sim.stars.find((s) => s.id === c.b);
+        if (!sa || !sb) continue;
+        const d = distToSegment(x, y, sa.x, sa.y, sb.x, sb.y);
+        if (d < 10 && sim.lastStrumEdge !== key) {
+          sim.lastStrumEdge = key;
+          c.pluckAmp = 11;
+          c.pluckPhase = 0;
+          luminaAudio.pluckNote(sb.note, 0.35);
+          break;
+        } else if (d >= 16 && sim.lastStrumEdge === key) {
+          sim.lastStrumEdge = null;
+        }
+      }
+    }
+  };
+
+  const handlePointerUp = () => {
+    const sim = simRef.current;
+    if (sim.pointer.down && sim.dragFromId !== null && sim.hoveredStarId !== null && sim.hoveredStarId !== sim.dragFromId) {
+      tryConnectStars(sim.dragFromId, sim.hoveredStarId);
+    }
+    sim.pointer.down = false;
+    // Keep dragFromId null after drag release so user can start fresh cleanly
+    sim.dragFromId = null;
+  };
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.target.tagName === 'INPUT') return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        handleUndo();
+      } else if (e.key.toLowerCase() === 'm') {
+        toggleMute();
+      } else if (e.key.toLowerCase() === 'h') {
+        setZenHideUI((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, toggleMute]);
+
+  const currentBlueprint = CONSTELLATIONS[constellationIdx];
+
+  return (
+    <div className="relative w-full h-screen min-h-[540px] overflow-hidden select-none bg-[#09050d] font-sans text-slate-100">
+      {/* FULL-VIEWPORT INTERACTIVE CELESTIAL CANVAS */}
+      <canvas
+        ref={canvasRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        className="block w-full h-full cursor-crosshair touch-none"
+      />
+
+      {/* FLOATING RESTORE BUTTON WHEN IN ZEN MEDITATION MODE */}
+      {zenHideUI && (
+        <button
+          onClick={() => setZenHideUI(false)}
+          className="fixed top-4 right-4 z-30 flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/20 text-xs font-medium text-white/85 transition"
+        >
+          <Eye className="w-4 h-4" />
+          <span>Show Loom HUD (H)</span>
+        </button>
+      )}
+
+      {/* ====================================================================
+          MINIMALIST TRANSLUCENT GLASS HUD
+      ==================================================================== */}
+      {!zenHideUI && (
+        <>
+          {/* TOP BAR: TITLE, MODE SWITCHER, THEME & AUDIO */}
+          <div className="absolute top-0 left-0 right-0 z-20 p-3 sm:p-5 flex flex-wrap items-start justify-between gap-3 pointer-events-none">
+            {/* Left: Brand & Mode Switcher */}
+            <div className="flex flex-col gap-2 pointer-events-auto">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center shadow-lg">
+                  <Sparkles className="w-5 h-5 text-pink-300" />
+                </div>
+                <div>
+                  <h1 className="text-base sm:text-lg font-semibold tracking-wide text-white/95 leading-tight">
+                    Lumina Loom
+                  </h1>
+                  <p className="text-[11px] text-white/60 tracking-wide">
+                    Celestial Constellation Weaver
+                  </p>
+                </div>
+              </div>
+
+              {/* Guided vs Freeform Mode Pills */}
+              <div className="flex items-center gap-1.5 bg-black/35 backdrop-blur-md p-1 rounded-2xl border border-white/15 w-fit">
+                <button
+                  onClick={() => setMode('guided')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+                    mode === 'guided'
+                      ? 'bg-white/20 text-white shadow-sm border border-white/25'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                  <span>Guided Sky</span>
+                </button>
+                <button
+                  onClick={() => setMode('freeform')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+                    mode === 'freeform'
+                      ? 'bg-white/20 text-white shadow-sm border border-white/25'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>Freeform Stargazer</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Right: Celestial Atlas, Sky Theme Picker, Audio & Hide HUD */}
+            <div className="flex flex-wrap items-center gap-2 pointer-events-auto">
+              {/* Celestial Atlas Drawer Toggle */}
+              <button
+                onClick={() => setShowAtlas(true)}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-black/35 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white/90 transition"
+              >
+                <BookOpen className="w-4 h-4 text-pink-300" />
+                <span>Sky Atlas</span>
+                <span className="px-1.5 py-0.5 rounded-full bg-white/15 text-[10px] font-semibold">
+                  {unlockedIds.length}/{CONSTELLATIONS.length}
+                </span>
+              </button>
+
+              {/* Sky Palette Switcher */}
+              <div className="flex items-center gap-1 p-1 rounded-2xl bg-black/35 backdrop-blur-md border border-white/15">
+                {Object.values(SKY_THEMES).map((t) => {
+                  const active = themeId === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      onClick={() => setThemeId(t.id)}
+                      title={t.name}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-medium transition ${
+                        active ? 'bg-white/20 text-white' : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      {t.name.split(' ')[1]}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Audio Mixer & Mute */}
+              <div className="relative flex items-center gap-1 bg-black/35 backdrop-blur-md p-1 rounded-2xl border border-white/15">
+                <button
+                  onClick={toggleMute}
+                  title={muted ? 'Unmute Harp & Sky (M)' : 'Mute Audio (M)'}
+                  className="p-2 rounded-xl text-white/85 hover:text-white hover:bg-white/10 transition"
+                >
+                  {muted ? <VolumeX className="w-4 h-4 text-rose-300" /> : <Volume2 className="w-4 h-4 text-pink-200" />}
+                </button>
+                <button
+                  onClick={() => setShowAudioPanel((v) => !v)}
+                  title="Harmonic Audio Balance"
+                  className={`p-2 rounded-xl transition ${
+                    showAudioPanel ? 'bg-white/20 text-white' : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  <Sliders className="w-4 h-4" />
+                </button>
+
+                {showAudioPanel && (
+                  <div className="absolute top-12 right-0 w-60 p-4 rounded-2xl bg-[#140b1d]/95 backdrop-blur-xl border border-white/20 shadow-2xl space-y-3 text-xs">
+                    <div className="flex items-center justify-between font-semibold text-white/90">
+                      <span>Harmonic Soundscape</span>
+                      <button onClick={() => setShowAudioPanel(false)} className="text-white/50 hover:text-white">
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-white/75">
+                        <span>Lydian Celesta & Harp</span>
+                        <span>{Math.round(musicVol * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={musicVol}
+                        onChange={(e) => handleVolumeUpdate(parseFloat(e.target.value), padVol)}
+                        className="w-full accent-pink-300 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-white/75">
+                        <span>Cosmic Ambient Drone</span>
+                        <span>{Math.round(padVol * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={padVol}
+                        onChange={(e) => handleVolumeUpdate(musicVol, parseFloat(e.target.value))}
+                        className="w-full accent-sky-300 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Hide HUD Button */}
+              <button
+                onClick={() => setZenHideUI(true)}
+                title="Pure Meditation View (H)"
+                className="p-2.5 rounded-2xl bg-black/35 hover:bg-white/15 backdrop-blur-md border border-white/15 text-white/80 hover:text-white transition"
+              >
+                <EyeOff className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* ==================================================================
+              BOTTOM DOCK: CONSTELLATION INFO / FREEFORM PALETTE & ACTIONS
+          ================================================================== */}
+          <div className="absolute bottom-4 left-4 right-4 z-20 flex flex-col md:flex-row items-center justify-between gap-3 pointer-events-none">
+            {/* Left Action Cluster: Undo, Reset & Guide Hint Toggle */}
+            <div className="flex items-center gap-2 pointer-events-auto">
+              <button
+                onClick={handleUndo}
+                disabled={!statusUI.canUndo}
+                title="Undo Last Thread (Ctrl+Z)"
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-2xl backdrop-blur-md border text-xs font-medium transition ${
+                  statusUI.canUndo
+                    ? 'bg-black/40 hover:bg-white/15 border-white/20 text-white/90'
+                    : 'bg-black/20 border-white/10 text-white/30 cursor-not-allowed'
+                }`}
+              >
+                <Undo2 className="w-4 h-4" />
+                <span>Undo</span>
+              </button>
+
+              <button
+                onClick={handleResetPattern}
+                title="Clear Sky Threads"
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-black/40 hover:bg-white/15 backdrop-blur-md border border-white/20 text-xs font-medium text-white/90 transition"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Clear</span>
+              </button>
+
+              {mode === 'guided' && (
+                <button
+                  onClick={() => setShowGuides((v) => !v)}
+                  title="Toggle Blueprint Star Guides"
+                  className={`flex items-center gap-1.5 px-3.5 py-2 rounded-2xl backdrop-blur-md border text-xs font-medium transition ${
+                    showGuides
+                      ? 'bg-white/15 border-white/25 text-white'
+                      : 'bg-black/35 border-white/15 text-white/60 hover:text-white'
+                  }`}
+                >
+                  <Palette className="w-4 h-4" />
+                  <span className="hidden sm:inline">{showGuides ? 'Guides On' : 'Guides Off'}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Center Panel: Guided Constellation Card OR Freeform Star Hue Selector */}
+            {mode === 'guided' ? (
+              <div className="pointer-events-auto flex items-center gap-3 px-4 py-2.5 rounded-3xl bg-black/45 backdrop-blur-xl border border-white/20 shadow-2xl max-w-lg w-full md:w-auto justify-between">
+                <button
+                  onClick={() =>
+                    setConstellationIdx((i) => (i - 1 + CONSTELLATIONS.length) % CONSTELLATIONS.length)
+                  }
+                  aria-label="Previous Constellation"
+                  className="p-2 rounded-xl hover:bg-white/15 text-white/75 hover:text-white transition"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+
+                <div className="text-center px-2">
+                  <div className="flex items-center justify-center gap-2">
+                    <span className="text-xs uppercase tracking-widest text-white/50 font-semibold">
+                      {constellationIdx + 1} / {CONSTELLATIONS.length}
+                    </span>
+                    <span className="text-white/25">•</span>
+                    <span className="text-xs font-medium text-pink-200">
+                      {statusUI.awakened
+                        ? 'Awakened!'
+                        : `${statusUI.connectedCount} / ${statusUI.totalRequired} threads`}
+                    </span>
+                  </div>
+                  <h2 className="text-sm sm:text-base font-semibold text-white">
+                    {currentBlueprint.name}
+                  </h2>
+                  <p className="text-[11px] text-white/65 line-clamp-1">
+                    {statusUI.awakened
+                      ? currentBlueprint.lore
+                      : 'Drag between stars to weave luminous silk threads'}
+                  </p>
+                </div>
+
+                <button
+                  onClick={() => setConstellationIdx((i) => (i + 1) % CONSTELLATIONS.length)}
+                  aria-label="Next Constellation"
+                  className={`p-2 rounded-xl transition ${
+                    statusUI.awakened
+                      ? 'bg-pink-400/30 text-white animate-pulse hover:bg-pink-400/45'
+                      : 'hover:bg-white/15 text-white/75 hover:text-white'
+                  }`}
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              </div>
+            ) : (
+              /* Freeform Stargazer Controls */
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 px-4 py-2.5 rounded-3xl bg-black/45 backdrop-blur-xl border border-white/20 shadow-2xl">
+                <span className="text-xs text-white/70 hidden sm:inline">Star Hue:</span>
+                <div className="flex items-center gap-1.5">
+                  {STAR_HUES.map((h) => (
+                    <button
+                      key={h.id}
+                      onClick={() => setActiveHueId(h.id)}
+                      title={h.name}
+                      className={`w-6 h-6 rounded-full border-2 transition transform ${
+                        activeHueId === h.id ? 'scale-115 border-white' : 'border-transparent opacity-75 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: h.glow }}
+                    />
+                  ))}
+                </div>
+
+                <span className="text-white/20">|</span>
+
+                <input
+                  type="text"
+                  value={freeformTitle}
+                  onChange={(e) => setFreeformTitle(e.target.value)}
+                  placeholder="Name your constellation..."
+                  maxLength={26}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder-white/45 focus:outline-none focus:border-pink-300/60 w-40 sm:w-48"
+                />
+
+                <button
+                  onClick={handleSaveFreeformConstellation}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-pink-400/25 hover:bg-pink-400/40 border border-pink-300/35 text-xs font-medium text-pink-100 transition"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Save to Atlas</span>
+                </button>
+              </div>
+            )}
+
+            {/* Right Quick Hint */}
+            <div className="hidden lg:flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-black/35 backdrop-blur-md border border-white/15 text-[11px] text-white/65">
+              <Star className="w-3.5 h-3.5 text-amber-200" />
+              <span>
+                {mode === 'guided'
+                  ? 'Glide cursor over woven threads to strum harp notes'
+                  : 'Click empty sky to plant stars • Drag between stars to weave'}
+              </span>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ====================================================================
+          CELESTIAL ATLAS DRAWER (UNLOCKED CONSTELLATIONS & SAVED CREATIONS)
+      ==================================================================== */}
+      {showAtlas && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center p-4 bg-black/65 backdrop-blur-md">
+          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-3xl bg-[#160b21]/95 border border-white/20 p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between border-b border-white/15 pb-4">
+              <div className="flex items-center gap-2.5">
+                <BookOpen className="w-6 h-6 text-pink-300" />
+                <div>
+                  <h2 className="text-xl font-semibold text-white">Celestial Sky Atlas</h2>
+                  <p className="text-xs text-white/60">
+                    {unlockedIds.length} of {CONSTELLATIONS.length} Sacred Constellations Awakened
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowAtlas(false)}
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white/80 hover:text-white transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Guided Constellations Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {CONSTELLATIONS.map((c, idx) => {
+                const isUnlocked = unlockedIds.includes(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    onClick={() => {
+                      setMode('guided');
+                      setConstellationIdx(idx);
+                      setShowAtlas(false);
+                    }}
+                    className={`p-4 rounded-2xl border text-left transition flex items-start justify-between gap-3 ${
+                      isUnlocked
+                        ? 'bg-pink-500/15 border-pink-300/35 hover:bg-pink-500/25'
+                        : 'bg-white/5 border-white/10 hover:bg-white/10'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-sm text-white">{c.name}</span>
+                        {isUnlocked && <Check className="w-4 h-4 text-emerald-300" />}
+                      </div>
+                      <p className="text-[11px] text-pink-200/80 mt-0.5">{c.subtitle}</p>
+                      <p className="text-xs text-white/60 mt-1.5 leading-relaxed">{c.lore}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Saved Freeform Constellations */}
+            {savedFreeform.length > 0 && (
+              <div className="pt-2 border-t border-white/15 space-y-2.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-white/60">
+                  Your Custom Stargazer Constellations
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {savedFreeform.map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={() => {
+                        setMode('freeform');
+                        const sim = simRef.current;
+                        sim.stars = item.stars.map((s) => ({
+                          id: s.id,
+                          normX: s.x,
+                          normY: s.y,
+                          x: 0,
+                          y: 0,
+                          note: s.note,
+                          hue: s.hue,
+                          pulse: 0,
+                          bloom: 0.6
+                        }));
+                        sim.connections = item.edges.map(([a, b]) => ({
+                          a,
+                          b,
+                          pluckAmp: 10,
+                          pluckPhase: 0,
+                          shimmer: 0.8
+                        }));
+                        sim.awakened = true;
+                        sim.awakeningProgress = 1;
+                        setStatusUI({
+                          connectedCount: sim.connections.length,
+                          totalRequired: 0,
+                          awakened: true,
+                          canUndo: true
+                        });
+                        setShowAtlas(false);
+                      }}
+                      className="p-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/15 text-left transition"
+                    >
+                      <div className="font-semibold text-xs text-white">{item.name}</div>
+                      <div className="text-[11px] text-white/55 mt-0.5">
+                        {item.stars.length} stars • {item.edges.length} threads • {item.date}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

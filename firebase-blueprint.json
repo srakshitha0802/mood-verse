@@ -1,0 +1,482 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user wellness profile and preferences for a Moodverse member.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "wellnessGoal": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "preferredModality": {
+          "type": "string",
+          "enum": ["empathetic", "cbt", "act", "dbt", "sleep", "coaching"],
+          "maxLength": 32
+        },
+        "reminderEnabled": {
+          "type": "boolean"
+        },
+        "reminderTime": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "reminderFrequency": {
+          "type": "string",
+          "enum": ["Daily", "Weekdays", "Twice Daily"],
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "DailyUpdate": {
+      "title": "DailyUpdate",
+      "description": "Daily wellness tracking snapshot keyed by YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["Calm", "Happy", "Stressed", "Anxious", "Sad", "Burnout"],
+          "maxLength": 20
+        },
+        "energyLevel": {
+          "type": "number"
+        },
+        "sleepHours": {
+          "type": "number"
+        },
+        "hydrationCups": {
+          "type": "number"
+        },
+        "mindfulMinutes": {
+          "type": "number"
+        },
+        "habits": {
+          "type": "array",
+          "description": "Bounded list of up to 10 completed daily habit IDs."
+        },
+        "intention": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "reflection": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "mood",
+        "energyLevel",
+        "sleepHours",
+        "hydrationCups",
+        "mindfulMinutes",
+        "habits",
+        "intention",
+        "reflection",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MoodEntry": {
+      "title": "MoodEntry",
+      "description": "Individual AI sentiment triage check-in record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "selectedMood": {
+          "type": "string",
+          "enum": ["Calm", "Happy", "Stressed", "Anxious", "Sad", "Burnout"],
+          "maxLength": 20
+        },
+        "detectedEmotion": {
+          "type": "string",
+          "enum": ["Calm", "Happy", "Stressed", "Anxious", "Sad", "Burnout"],
+          "maxLength": 20
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "recommendedModule": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateLabel",
+        "selectedMood",
+        "detectedEmotion",
+        "confidence",
+        "note",
+        "recommendedModule",
+        "createdAt"
+      ]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Private mood-tagged personal journal entry with gratitude reflection.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "gratitude": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "emotion": {
+          "type": "string",
+          "enum": ["Calm", "Happy", "Stressed", "Anxious", "Sad", "Burnout"],
+          "maxLength": 20
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "content",
+        "gratitude",
+        "emotion",
+        "confidence",
+        "createdAt"
+      ]
+    },
+    "CbtReframe": {
+      "title": "CbtReframe",
+      "description": "Cognitive Behavioral Therapy thought reframing record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "automaticThought": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "distortion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "balancedThought": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "distressBefore": {
+          "type": "number"
+        },
+        "distressAfter": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "automaticThought",
+        "distortion",
+        "balancedThought",
+        "distressBefore",
+        "distressAfter",
+        "createdAt"
+      ]
+    },
+    "CounselorAppointment": {
+      "title": "CounselorAppointment",
+      "description": "Scheduled 1-on-1 wellness counselor appointment request.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "counselor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "focusArea": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "timeSlot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "format": {
+          "type": "string",
+          "enum": ["Video", "Audio", "Chat"],
+          "maxLength": 16
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "counselor",
+        "focusArea",
+        "date",
+        "timeSlot",
+        "format",
+        "notes",
+        "createdAt"
+      ]
+    },
+    "VoiceSessionNote": {
+      "title": "VoiceSessionNote",
+      "description": "Saved psychology voice session reflection and transcript snippet.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "modality": {
+          "type": "string",
+          "enum": ["empathetic", "cbt", "act", "dbt", "sleep", "coaching"],
+          "maxLength": 32
+        },
+        "voiceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "transcriptSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "modality",
+        "voiceName",
+        "durationSec",
+        "transcriptSummary",
+        "createdAt"
+      ]
+    },
+    "RewardEvent": {
+      "title": "RewardEvent",
+      "description": "Immutable daily streak, 10-day milestone bonus, or stress-relief game reward ledger record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["daily", "milestone", "game"],
+          "maxLength": 16
+        },
+        "points": {
+          "type": "number"
+        },
+        "streakDay": {
+          "type": "number"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "gameId": {
+          "type": "string",
+          "enum": [
+            "meadow",
+            "origami",
+            "turbo",
+            "kintsugi",
+            "mochi",
+            "lumina",
+            "strawberry",
+            "bubbles",
+            "starlight"
+          ],
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "eventType",
+        "points",
+        "streakDay",
+        "label",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-only user profile and reminder settings."
+    },
+    "/users/{userId}/dailyUpdates/{dateId}": {
+      "schema": { "$ref": "#/entities/DailyUpdate" },
+      "description": "Daily wellness tracking logs keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/moodEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/MoodEntry" },
+      "description": "User's personal sentiment triage check-in history."
+    },
+    "/users/{userId}/journalEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/JournalEntry" },
+      "description": "User's private mood-tagged journal reflections."
+    },
+    "/users/{userId}/cbtReframes/{reframeId}": {
+      "schema": { "$ref": "#/entities/CbtReframe" },
+      "description": "User's CBT thought reframing exercises."
+    },
+    "/users/{userId}/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/CounselorAppointment" },
+      "description": "User's requested wellness counselor appointments."
+    },
+    "/users/{userId}/voiceSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/VoiceSessionNote" },
+      "description": "Saved voice psychology session transcripts and takeaways."
+    },
+    "/users/{userId}/rewardEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/RewardEvent" },
+      "description": "Immutable daily streak (+1), 10-day milestone bonus, and relief game (+5) reward records."
+    }
+  }
+}

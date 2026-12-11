@@ -1,0 +1,382 @@
+import request from "supertest";
+import { describe, expect, it, vi } from "vitest";
+import type { GoogleGenAI } from "@google/genai";
+import { createApp } from "../server/app.ts";
+import type { AuthenticatedUser, TokenVerifier } from "../server/auth.ts";
+
+const MEMBER_USER: AuthenticatedUser = {
+  uid: "member-uid-001",
+  email: "member@moodverse.test",
+  emailVerified: true,
+  role: "member",
+  authTime: Math.floor(Date.now() / 1000) - 60,
+};
+
+const ADMIN_USER: AuthenticatedUser = {
+  uid: "admin-uid-001",
+  email: "admin@moodverse.test",
+  emailVerified: true,
+  role: "admin",
+  authTime: Math.floor(Date.now() / 1000) - 60,
+};
+
+function createTestHarness(options?: {
+  aiRateLimit?: { windowMs: number; maxRequests: number };
+}) {
+  const tokenVerifier: TokenVerifier = {
+    async verify(token: string) {
+      if (token === "valid-member-token") return MEMBER_USER;
+      if (token === "valid-admin-token") return ADMIN_USER;
+      throw new Error("Invalid token");
+    },
+  };
+
+  const generateContent = vi.fn(async (params: { config?: { responseMimeType?: string } }) => {
+    if (params.config?.responseMimeType === "application/json") {
+      // Distinguish reframe, plan, and mood-scan by schema / prompt
+      const contentStr = JSON.stringify(params);
+      if (contentStr.includes("detectedDistortion")) {
+        return {
+          text: JSON.stringify({
+            detectedDistortion: "Catastrophizing",
+            balancedThought: "I can take this one steady step at a time.",
+            groundingCue: "Drop your shoulders and exhale slowly.",
+          }),
+        };
+      }
+      if (contentStr.includes("focusAffirmation")) {
+        return {
+          text: JSON.stringify({
+            headline: "Gentle Midday Calm Reset",
+            focusAffirmation: "One calm breath is enough to reset your pace.",
+            steps: [
+              {
+                title: "Box Breathing",
+                durationMin: 3,
+                reason: "Lowers sympathetic activation.",
+                targetModule: "breathing",
+              },
+              {
+                title: "Cozy Meadow Pop",
+                durationMin: 4,
+                reason: "Tactile stress release.",
+                targetModule: "games",
+                recommendedGameId: "meadow",
+              },
+            ],
+          }),
+        };
+      }
+      return {
+        text: JSON.stringify({
+          primaryEmotion: "Calm",
+          scores: {
+            Calm: 65,
+            Happy: 15,
+            Stressed: 5,
+            Anxious: 5,
+            Sad: 5,
+            Burnout: 5,
+          },
+          affect: { valence: 74, arousal: 32, dominance: 78 },
+          detectedSignals: ["Steady pacing", "Balanced phrasing"],
+          actionUnits: [],
+          clinicalInsight:
+            "Your reflection points to a grounded, composed emotional baseline.",
+          recommendedModule: "breathing",
+          recommendedTitle: "Maintain Steady Calm",
+          recommendedReason: "A short mindful breath keeps this calm rhythm.",
+          recommendedGameId: "meadow",
+        }),
+      };
+    }
+    return {
+      text: "I hear how full today has felt. Let's take one unhurried breath together.",
+    };
+  });
+
+  const mockAi = {
+    models: { generateContent },
+  } as unknown as GoogleGenAI;
+
+  return createApp({
+    tokenVerifier,
+    geminiClientProvider: () => mockAi,
+    cors: {
+      allowedOrigins: ["https://trusted.moodverse.app"],
+      isProduction: true,
+    },
+    isProduction: true,
+    strictFrameOptions: true,
+    aiRateLimit: options?.aiRateLimit ?? { windowMs: 60_000, maxRequests: 30 },
+  });
+}
+
+describe("Moodverse Backend Security, RBAC, CORS, Rate Limiting & SEO", () => {
+  it("sets hardened security headers on API and SEO routes", async () => {
+    const { app } = createTestHarness();
+
+    const apiRes = await request(app).get("/api/health");
+    expect(apiRes.status).toBe(200);
+    expect(apiRes.headers["x-content-type-options"]).toBe("nosniff");
+    expect(apiRes.headers["x-frame-options"]).toBe("DENY");
+    expect(apiRes.headers["strict-transport-security"]).toContain("max-age=31536000");
+    expect(apiRes.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+    expect(apiRes.headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+    expect(apiRes.headers["x-powered-by"]).toBeUndefined();
+
+    const robotsRes = await request(app).get("/robots.txt");
+    expect(robotsRes.status).toBe(200);
+    expect(robotsRes.headers["content-security-policy"]).toContain("default-src 'self'");
+    expect(robotsRes.headers["x-frame-options"]).toBe("SAMEORIGIN");
+  });
+
+  it("enforces strict CORS allowlist and blocks untrusted cross-origin API callers", async () => {
+    const { app } = createTestHarness();
+
+    const blocked = await request(app)
+      .post("/api/aura/chat")
+      .set("Origin", "https://evil.example.net")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ messages: [{ role: "user", text: "hello" }] });
+    expect(blocked.status).toBe(403);
+    expect(blocked.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const allowed = await request(app)
+      .get("/api/health")
+      .set("Origin", "https://trusted.moodverse.app");
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers["access-control-allow-origin"]).toBe(
+      "https://trusted.moodverse.app"
+    );
+    expect(allowed.headers["access-control-allow-origin"]).not.toBe("*");
+  });
+
+  it("blocks unauthenticated and invalid-token requests across all protected endpoints", async () => {
+    const { app } = createTestHarness();
+
+    const protectedPosts = [
+      "/api/aura/chat",
+      "/api/aura/reframe",
+      "/api/aura/plan",
+      "/api/mood-scan",
+      "/api/live-voice/ticket",
+    ];
+
+    for (const route of protectedPosts) {
+      const noAuth = await request(app).post(route).send({});
+      expect(noAuth.status).toBe(401);
+
+      const badAuth = await request(app)
+        .post(route)
+        .set("Authorization", "Bearer forged-invalid-token")
+        .send({});
+      expect(badAuth.status).toBe(401);
+    }
+
+    const adminNoAuth = await request(app).get("/api/admin/security-status");
+    expect(adminNoAuth.status).toBe(401);
+  });
+
+  it("enforces RBAC: members receive 403 on admin endpoints while admins succeed", async () => {
+    const { app } = createTestHarness();
+
+    const memberAttempt = await request(app)
+      .get("/api/admin/security-status")
+      .set("Authorization", "Bearer valid-member-token");
+    expect(memberAttempt.status).toBe(403);
+
+    const adminAttempt = await request(app)
+      .get("/api/admin/security-status")
+      .set("Authorization", "Bearer valid-admin-token");
+    expect(adminAttempt.status).toBe(200);
+    expect(adminAttempt.body.role).toBe("admin");
+    expect(adminAttempt.body.status).toBe("hardened");
+  });
+
+  it("handles happy paths for Aura chat, CBT reframe, reset plan, mood scan, and WS ticket", async () => {
+    const { app, wsTicketStore } = createTestHarness();
+
+    const chatRes = await request(app)
+      .post("/api/aura/chat")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({
+        messages: [{ role: "user", text: "I had a long day." }],
+        currentMood: "Stressed",
+        modality: "empathetic",
+      });
+    expect(chatRes.status).toBe(200);
+    expect(typeof chatRes.body.reply).toBe("string");
+
+    const reframeRes = await request(app)
+      .post("/api/aura/reframe")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ automaticThought: "I am going to fail everything." });
+    expect(reframeRes.status).toBe(200);
+    expect(reframeRes.body.detectedDistortion).toBe("Catastrophizing");
+
+    const planRes = await request(app)
+      .post("/api/aura/plan")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ mood: "Anxious", sleepHours: 6.5, energyLevel: 3, habitsCount: 2 });
+    expect(planRes.status).toBe(200);
+    expect(planRes.body.steps.length).toBeGreaterThan(0);
+
+    const scanRes = await request(app)
+      .post("/api/mood-scan")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ modality: "text", text: "Feeling calm after stretching." });
+    expect(scanRes.status).toBe(200);
+    expect(scanRes.body.primaryEmotion).toBe("Calm");
+
+    const ticketRes = await request(app)
+      .post("/api/live-voice/ticket")
+      .set("Authorization", "Bearer valid-member-token");
+    expect(ticketRes.status).toBe(200);
+    expect(typeof ticketRes.body.ticket).toBe("string");
+    // Single-use regression check: first consume succeeds, replay fails
+    expect(wsTicketStore.consume(ticketRes.body.ticket)?.uid).toBe(MEMBER_USER.uid);
+    expect(wsTicketStore.consume(ticketRes.body.ticket)).toBeNull();
+  });
+
+  it("rejects NoSQL operator injection and malformed JSON payloads cleanly", async () => {
+    const { app } = createTestHarness();
+
+    const nosqlRes = await request(app)
+      .post("/api/aura/reframe")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ automaticThought: { $gt: "" } });
+    expect(nosqlRes.status).toBe(400);
+
+    const badJsonRes = await request(app)
+      .post("/api/aura/chat")
+      .set("Authorization", "Bearer valid-member-token")
+      .set("Content-Type", "application/json")
+      .send("{invalid-json");
+    expect(badJsonRes.status).toBe(400);
+    expect(badJsonRes.body.error).toBe("Malformed JSON request body.");
+  });
+
+  it("enforces sliding-window rate limits with Retry-After and X-RateLimit headers", async () => {
+    const { app } = createTestHarness({
+      aiRateLimit: { windowMs: 60_000, maxRequests: 2 },
+    });
+
+    const payload = { automaticThought: "Testing rate limit bounds." };
+
+    const r1 = await request(app)
+      .post("/api/aura/reframe")
+      .set("Authorization", "Bearer valid-member-token")
+      .send(payload);
+    expect(r1.status).toBe(200);
+    expect(r1.headers["x-ratelimit-limit"]).toBe("2");
+    expect(r1.headers["x-ratelimit-remaining"]).toBe("1");
+
+    const r2 = await request(app)
+      .post("/api/aura/reframe")
+      .set("Authorization", "Bearer valid-member-token")
+      .send(payload);
+    expect(r2.status).toBe(200);
+    expect(r2.headers["x-ratelimit-remaining"]).toBe("0");
+
+    const r3 = await request(app)
+      .post("/api/aura/reframe")
+      .set("Authorization", "Bearer valid-member-token")
+      .send(payload);
+    expect(r3.status).toBe(429);
+    expect(Number(r3.headers["retry-after"])).toBeGreaterThanOrEqual(1);
+  });
+
+  it("enforces CSRF protection on browser-originated state-changing API requests", async () => {
+    const { app } = createTestHarness();
+
+    // Cross-site Fetch Metadata must be rejected even with a valid Bearer token
+    const crossSiteRes = await request(app)
+      .post("/api/aura/chat")
+      .set("Sec-Fetch-Site", "cross-site")
+      .set("X-Requested-With", "XMLHttpRequest")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ messages: [{ role: "user", text: "hi" }] });
+    expect(crossSiteRes.status).toBe(403);
+    expect(crossSiteRes.body.error).toContain("CSRF");
+
+    // Browser Origin without X-Requested-With must be rejected (blocks form/sendBeacon CSRF)
+    const missingXrwRes = await request(app)
+      .post("/api/aura/chat")
+      .set("Origin", "https://trusted.moodverse.app")
+      .set("Sec-Fetch-Site", "same-origin")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ messages: [{ role: "user", text: "hi" }] });
+    expect(missingXrwRes.status).toBe(403);
+    expect(missingXrwRes.body.error).toContain("X-Requested-With");
+
+    // Trusted Origin + same-origin + X-Requested-With + Bearer succeeds
+    const validBrowserRes = await request(app)
+      .post("/api/aura/chat")
+      .set("Origin", "https://trusted.moodverse.app")
+      .set("Sec-Fetch-Site", "same-origin")
+      .set("X-Requested-With", "XMLHttpRequest")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ messages: [{ role: "user", text: "Hello Aura" }] });
+    expect(validBrowserRes.status).toBe(200);
+    expect(typeof validBrowserRes.body.reply).toBe("string");
+  });
+
+  it("renders route-specific SSR HTML, canonical URLs, JSON-LD, and crawlable content without JS", async () => {
+    const fs = await import("fs");
+    const path = await import("path");
+    const template = fs.readFileSync(
+      path.resolve(process.cwd(), "index.html"),
+      "utf-8"
+    );
+    const { app } = createApp({
+      ssrHtmlTemplate: template,
+      isProduction: true,
+      strictFrameOptions: true,
+    });
+
+    const voiceRes = await request(app)
+      .get("/?module=voice")
+      .set("Host", "moodverse.app")
+      .set("X-Forwarded-Proto", "https");
+    expect(voiceRes.status).toBe(200);
+    expect(voiceRes.headers["content-type"]).toContain("text/html");
+    expect(voiceRes.text).toContain(
+      "<title>Multilingual Human Voice Companions – Moodverse</title>"
+    );
+    expect(voiceRes.text).toContain('rel="canonical"');
+    expect(voiceRes.text).toContain("?module=voice");
+    expect(voiceRes.text).toContain('id="moodverse-dynamic-ld"');
+    expect(voiceRes.text).toContain('"@type":"BreadcrumbList"');
+    expect(voiceRes.text).toContain('data-ssr-shell="moodverse"');
+    expect(voiceRes.text).toContain("<h1");
+
+    const scannerRes = await request(app)
+      .get("/scanner")
+      .set("Host", "moodverse.app")
+      .set("X-Forwarded-Proto", "https");
+    expect(scannerRes.status).toBe(200);
+    expect(scannerRes.text).toContain(
+      "<title>AI Mood Scanner &amp; Affective ML Lab – Moodverse</title>"
+    );
+    expect(scannerRes.text).toContain("?module=scanner");
+  });
+
+  it("serves dynamic robots.txt and sitemap.xml covering all 13 Moodverse modules", async () => {
+    const { app } = createTestHarness();
+
+    const robots = await request(app).get("/robots.txt");
+    expect(robots.status).toBe(200);
+    expect(robots.text).toContain("Disallow: /api/");
+    expect(robots.text).toContain("Sitemap:");
+
+    const sitemap = await request(app).get("/sitemap.xml");
+    expect(sitemap.status).toBe(200);
+    expect(sitemap.headers["content-type"]).toContain("application/xml");
+    expect(sitemap.text).toContain("<urlset");
+    expect(sitemap.text).toContain("?module=voice");
+    expect(sitemap.text).toContain("?module=scanner");
+    expect(sitemap.text).toContain("?module=rewards");
+    expect(sitemap.text).toContain("?module=care");
+  });
+});

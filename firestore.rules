@@ -1,0 +1,377 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(id) {
+      return id is string && id.size() == 10 && id.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isEmotion(val) {
+      return val is string && val.size() <= 20 && val in ['Calm', 'Happy', 'Stressed', 'Anxious', 'Sad', 'Burnout'];
+    }
+
+    function isModality(val) {
+      return val is string && val.size() <= 32 && val in ['empathetic', 'cbt', 'act', 'dbt', 'sleep', 'coaching'];
+    }
+
+    function isGameId(val) {
+      return val is string && val.size() <= 32 && val in ['meadow', 'origami', 'turbo', 'kintsugi', 'mochi', 'lumina', 'strawberry', 'bubbles', 'starlight'];
+    }
+
+    function userProfileExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // --- Validation Blueprints (Synchronized with firebase-blueprint.json) ---
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId',
+          'displayName',
+          'email',
+          'photoURL',
+          'wellnessGoal',
+          'preferredModality',
+          'reminderEnabled',
+          'reminderTime',
+          'reminderFrequency',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 600))
+        && (!('wellnessGoal' in data) || (data.wellnessGoal is string && data.wellnessGoal.size() <= 200))
+        && (!('preferredModality' in data) || isModality(data.preferredModality))
+        && (!('reminderEnabled' in data) || data.reminderEnabled is bool)
+        && (!('reminderTime' in data) || (data.reminderTime is string && data.reminderTime.size() <= 10 && data.reminderTime.matches('^[0-2][0-9]:[0-5][0-9]$')))
+        && (!('reminderFrequency' in data) || (data.reminderFrequency is string && data.reminderFrequency.size() <= 20 && data.reminderFrequency in ['Daily', 'Weekdays', 'Twice Daily']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyUpdate(data, userId, dateId) {
+      return data.keys().hasAll([
+          'userId', 'dateKey', 'mood', 'energyLevel', 'sleepHours',
+          'hydrationCups', 'mindfulMinutes', 'habits', 'intention',
+          'reflection', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'dateKey', 'mood', 'energyLevel', 'sleepHours',
+          'hydrationCups', 'mindfulMinutes', 'habits', 'intention',
+          'reflection', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId == userId
+        && isValidDateKey(data.dateKey) && data.dateKey == dateId
+        && isEmotion(data.mood)
+        && data.energyLevel is number && data.energyLevel >= 1 && data.energyLevel <= 5
+        && data.sleepHours is number && data.sleepHours >= 0 && data.sleepHours <= 24
+        && data.hydrationCups is number && data.hydrationCups >= 0 && data.hydrationCups <= 20
+        && data.mindfulMinutes is number && data.mindfulMinutes >= 0 && data.mindfulMinutes <= 600
+        && data.habits is list && data.habits.size() <= 10
+        && (data.habits.size() == 0 || (data.habits[0] is string && data.habits[0].size() <= 64))
+        && data.intention is string && data.intention.size() <= 300
+        && data.reflection is string && data.reflection.size() <= 1200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMoodEntry(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'dateLabel', 'selectedMood', 'detectedEmotion',
+          'confidence', 'note', 'recommendedModule', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'dateLabel', 'selectedMood', 'detectedEmotion',
+          'confidence', 'note', 'recommendedModule', 'createdAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId == userId
+        && data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 40
+        && isEmotion(data.selectedMood)
+        && isEmotion(data.detectedEmotion)
+        && data.confidence is number && data.confidence >= 0 && data.confidence <= 100
+        && data.note is string && data.note.size() <= 1500
+        && data.recommendedModule is string && data.recommendedModule.size() >= 1 && data.recommendedModule.size() <= 32
+        && data.createdAt is timestamp;
+    }
+
+    function isValidJournalEntry(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'title', 'content', 'gratitude', 'emotion', 'confidence', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'title', 'content', 'gratitude', 'emotion', 'confidence', 'createdAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.content is string && data.content.size() <= 5000
+        && data.gratitude is string && data.gratitude.size() <= 600
+        && isEmotion(data.emotion)
+        && data.confidence is number && data.confidence >= 0 && data.confidence <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCbtReframe(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'automaticThought', 'distortion', 'balancedThought',
+          'distressBefore', 'distressAfter', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'automaticThought', 'distortion', 'balancedThought',
+          'distressBefore', 'distressAfter', 'createdAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId == userId
+        && data.automaticThought is string && data.automaticThought.size() >= 1 && data.automaticThought.size() <= 1000
+        && data.distortion is string && data.distortion.size() >= 1 && data.distortion.size() <= 80
+        && data.balancedThought is string && data.balancedThought.size() >= 1 && data.balancedThought.size() <= 1500
+        && data.distressBefore is number && data.distressBefore >= 1 && data.distressBefore <= 10
+        && data.distressAfter is number && data.distressAfter >= 1 && data.distressAfter <= 10
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAppointment(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'name', 'counselor', 'focusArea', 'date',
+          'timeSlot', 'format', 'notes', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'name', 'counselor', 'focusArea', 'date',
+          'timeSlot', 'format', 'notes', 'createdAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.counselor is string && data.counselor.size() >= 1 && data.counselor.size() <= 140
+        && data.focusArea is string && data.focusArea.size() >= 1 && data.focusArea.size() <= 140
+        && isValidDateKey(data.date)
+        && data.timeSlot is string && data.timeSlot.size() >= 1 && data.timeSlot.size() <= 30
+        && data.format is string && data.format.size() <= 16 && data.format in ['Video', 'Audio', 'Chat']
+        && data.notes is string && data.notes.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVoiceSession(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'modality', 'voiceName', 'durationSec', 'transcriptSummary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'modality', 'voiceName', 'durationSec', 'transcriptSummary', 'createdAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId == userId
+        && isModality(data.modality)
+        && data.voiceName is string && data.voiceName.size() >= 1 && data.voiceName.size() <= 32
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 7200
+        && data.transcriptSummary is string && data.transcriptSummary.size() >= 1 && data.transcriptSummary.size() <= 4000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRewardEvent(data, userId, eventId) {
+      return data.keys().hasAll([
+          'userId', 'dateKey', 'eventType', 'points', 'streakDay', 'label', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'dateKey', 'eventType', 'points', 'streakDay', 'label', 'gameId', 'createdAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId == userId
+        && isValidDateKey(data.dateKey)
+        && data.eventType is string && data.eventType.size() <= 16 && data.eventType in ['daily', 'milestone', 'game']
+        && data.streakDay is int && data.streakDay >= 1 && data.streakDay <= 3650
+        && data.points is int
+        && (
+          (data.eventType == 'daily' && data.points == 1 && eventId == ('daily-' + data.dateKey) && !('gameId' in data)) ||
+          (data.eventType == 'milestone' && data.points >= 10 && data.points <= 500 && (data.points % 10 == 0) && (data.streakDay % 10 == 0) && eventId == ('milestone-' + data.dateKey) && !('gameId' in data)) ||
+          (data.eventType == 'game' && data.points == 5 && ('gameId' in data) && isGameId(data.gameId) && eventId == ('game-' + data.dateKey + '-' + data.gameId))
+        )
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'photoURL', 'wellnessGoal', 'preferredModality',
+            'reminderEnabled', 'reminderTime', 'reminderFrequency', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Daily Wellness Updates
+      match /dailyUpdates/{dateId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidDateKey(dateId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateId)
+          && isValidDailyUpdate(incoming(), userId, dateId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateId)
+          && isValidDailyUpdate(incoming(), userId, dateId)
+          && incoming().userId == existing().userId
+          && incoming().dateKey == existing().dateKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'mood', 'energyLevel', 'sleepHours', 'hydrationCups',
+              'mindfulMinutes', 'habits', 'intention', 'reflection', 'updatedAt'
+            ])
+          )
+          && userProfileExists(userId);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidDateKey(dateId);
+      }
+
+      // Sentiment Triage Mood Entries
+      match /moodEntries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(entryId)
+          && isValidMoodEntry(incoming(), userId)
+          && incoming().createdAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+      }
+
+      // Private Journal Entries
+      match /journalEntries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(entryId)
+          && isValidJournalEntry(incoming(), userId)
+          && incoming().createdAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+      }
+
+      // CBT Thought Reframes
+      match /cbtReframes/{reframeId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(reframeId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(reframeId)
+          && isValidCbtReframe(incoming(), userId)
+          && incoming().createdAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(reframeId);
+      }
+
+      // Counselor Appointments
+      match /appointments/{appointmentId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(appointmentId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(appointmentId)
+          && isValidAppointment(incoming(), userId)
+          && incoming().createdAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(appointmentId);
+      }
+
+      // Saved Voice Companion Psychology Sessions
+      match /voiceSessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidVoiceSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+      }
+
+      // Immutable Daily Streak (+1), 10th-Day Milestone, & Relief Game (+5) Rewards
+      match /rewardEvents/{eventId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(eventId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isValidRewardEvent(incoming(), userId, eventId)
+          && incoming().createdAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(eventId);
+      }
+    }
+  }
+}
