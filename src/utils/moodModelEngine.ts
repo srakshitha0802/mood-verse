@@ -12,8 +12,10 @@ import {
   VoiceProsodyMetrics,
 } from "../types";
 import {
+  DIRECT_EMOTION_ANCHORS,
   EMOTION_VAD_CENTROIDS,
   GOEMOTIONS_WELLNESS_CORPUS,
+  NEGATED_REVERSAL_MAP,
   NRC_VAD_LEXICON,
   RAVDESS_PROSODY_CENTROIDS,
 } from "./moodDatasets";
@@ -35,7 +37,7 @@ const STOP_WORDS = new Set([
   "as", "that", "this", "these", "those", "it", "its", "i", "me", "my", "we",
   "our", "you", "your", "they", "them", "their", "he", "she", "him", "her",
   "am", "just", "about", "into", "through", "during", "before", "after",
-  "above", "below", "up", "down", "out", "off", "over", "under", "then",
+  "above", "below", "up", "out", "off", "over", "under", "then",
   "once", "here", "there", "when", "where", "why", "how", "all", "any", "both",
   "each", "few", "more", "most", "other", "some", "such", "than", "too",
   "very", "will", "would", "could", "should", "have", "has", "had", "do",
@@ -158,7 +160,7 @@ export function extractTextFeatures(rawText: string): ExtractedFeatureVector {
     if (!tok) continue;
 
     if (NEGATION_TOKENS.has(tok)) {
-      negationWindow = 2;
+      negationWindow = 3;
       terms.set(`neg_cue_${tok}`, (terms.get(`neg_cue_${tok}`) || 0) + 0.9);
       continue;
     }
@@ -233,6 +235,8 @@ interface SparseSample {
   values: number[];
   vad: AffectiveCoordinates;
   vadHits: number;
+  anchorProbs: number[];
+  anchorHits: number;
   labelIndex: number;
 }
 
@@ -376,11 +380,15 @@ function buildSparseSample(
     values[i] /= norm;
   }
 
+  const anchor = predictFromDirectAnchors(feat);
+
   return {
     indices,
     values,
     vad: feat.vad,
     vadHits: feat.vadHits,
+    anchorProbs: anchor.probs,
+    anchorHits: anchor.hits,
     labelIndex,
   };
 }
@@ -405,22 +413,73 @@ export function predictFromVad(vad: AffectiveCoordinates): number[] {
   return softmax(logits, 1.0);
 }
 
+const ANCHOR_TOKEN_TO_CLASS = new Map<string, number>();
+MOOD_CLASSES.forEach((emotion, idx) => {
+  for (const token of DIRECT_EMOTION_ANCHORS[emotion]) {
+    ANCHOR_TOKEN_TO_CLASS.set(token, idx);
+  }
+});
+
+/**
+ * High-precision lexical + negation-reversal anchor head.
+ * Ensures short everyday check-ins ("sad", "stressed", "not happy", "not anxious anymore")
+ * and clinical phrases classify cleanly without getting drowned by neutral stop tokens.
+ */
+export function predictFromDirectAnchors(feat: ExtractedFeatureVector): {
+  probs: number[];
+  hits: number;
+} {
+  const numClasses = MOOD_CLASSES.length;
+  const logits = new Array<number>(numClasses).fill(0);
+  let hits = 0;
+
+  feat.terms.forEach((weight, term) => {
+    const negatedTarget = NEGATED_REVERSAL_MAP[term];
+    if (negatedTarget) {
+      const targetIdx = MOOD_CLASSES.indexOf(negatedTarget);
+      if (targetIdx >= 0) {
+        logits[targetIdx] += 2.6 * weight;
+        hits += 1;
+      }
+      // Suppress the negated root emotion if present
+      const root = term.replace(/^not_/, "");
+      const rootIdx = ANCHOR_TOKEN_TO_CLASS.get(root);
+      if (rootIdx !== undefined && rootIdx !== targetIdx) {
+        logits[rootIdx] -= 1.8 * weight;
+      }
+      return;
+    }
+
+    const clsIdx = ANCHOR_TOKEN_TO_CLASS.get(term);
+    if (clsIdx !== undefined) {
+      const isBigram = term.includes("_");
+      logits[clsIdx] += (isBigram ? 2.4 : 1.75) * weight;
+      hits += 1;
+    }
+  });
+
+  if (hits === 0) {
+    return { probs: new Array<number>(numClasses).fill(1 / numClasses), hits: 0 };
+  }
+  return { probs: softmax(logits, 0.85), hits };
+}
+
 /**
  * Computes RAVDESS-inspired vocal prosody probabilities from real Web Audio API metrics.
  */
 export function predictFromProsody(prosody: VoiceProsodyMetrics): number[] {
   const logits = MOOD_CLASSES.map((emotion) => {
     const c = RAVDESS_PROSODY_CENTROIDS[emotion];
-    const dPitch = (prosody.pitchHz - c.pitchHz) / 55;
-    const dEnergy = (prosody.energyRms - c.energyRms) / 22;
-    const dCadence = (prosody.cadenceZcr - c.cadenceZcr) / 22;
-    const dBright = (prosody.brightnessHz - c.brightnessHz) / 600;
+    const dPitch = (prosody.pitchHz - c.pitchHz) / 62;
+    const dEnergy = (prosody.energyRms - c.energyRms) / 24;
+    const dCadence = (prosody.cadenceZcr - c.cadenceZcr) / 24;
+    const dBright = (prosody.brightnessHz - c.brightnessHz) / 680;
     const distSq =
-      dPitch * dPitch * 0.9 +
-      dEnergy * dEnergy * 1.15 +
-      dCadence * dCadence * 1.1 +
-      dBright * dBright * 0.85;
-    return -distSq * 0.65;
+      dPitch * dPitch * 0.88 +
+      dEnergy * dEnergy * 1.2 +
+      dCadence * dCadence * 1.12 +
+      dBright * dBright * 0.82;
+    return -distSq * 0.62;
   });
 
   return softmax(logits, 1.0);
@@ -578,11 +637,17 @@ export function trainMoodModel(
         const pVad = predictFromVad(s.vad);
 
         finalProbs = MOOD_CLASSES.map((_em, c) => {
-          const wSoft = 0.54;
-          const wNb = config.useNaiveBayesBlend ? 0.24 : 0;
-          const wVad = config.useNrcVad && s.vadHits > 0 ? 0.22 : 0;
-          const sumW = wSoft + wNb + wVad;
-          return (wSoft * pSoft[c] + wNb * pNb[c] + wVad * pVad[c]) / sumW;
+          const wSoft = 0.46;
+          const wNb = config.useNaiveBayesBlend ? 0.2 : 0;
+          const wVad = config.useNrcVad && s.vadHits > 0 ? 0.16 : 0;
+          const wAnchor = s.anchorHits > 0 ? 0.28 : 0;
+          const sumW = wSoft + wNb + wVad + wAnchor;
+          return (
+            wSoft * pSoft[c] +
+            wNb * pNb[c] +
+            wVad * pVad[c] +
+            wAnchor * s.anchorProbs[c]
+          ) / sumW;
         });
       }
 
@@ -838,7 +903,10 @@ export function runTrainedMoodInference(params: {
   // Head 3: NRC-VAD Affective Centroid Proximity
   const pVad = predictFromVad(feat.vad);
 
-  // Head 4: Optional RAVDESS Voice Prosody
+  // Head 4: Negation-Aware Lexical Anchor Classifier
+  const anchorResult = predictFromDirectAnchors(feat);
+
+  // Head 5: Optional RAVDESS Voice Prosody
   const pProsody = params.prosody ? predictFromProsody(params.prosody) : null;
 
   // Blend probabilities based on available modalities
@@ -847,28 +915,34 @@ export function runTrainedMoodInference(params: {
     let totalW = 0;
 
     if (hasTextFeatures) {
-      sum += pSoft[c] * 0.56;
-      totalW += 0.56;
+      sum += pSoft[c] * 0.46;
+      totalW += 0.46;
       if (model.config.useNaiveBayesBlend) {
-        sum += pNb[c] * 0.24;
-        totalW += 0.24;
+        sum += pNb[c] * 0.2;
+        totalW += 0.2;
       }
     }
 
+    if (anchorResult.hits > 0) {
+      const anchorWeight = indices.length <= 2 ? 0.48 : 0.32;
+      sum += anchorResult.probs[c] * anchorWeight;
+      totalW += anchorWeight;
+    }
+
     if (model.config.useNrcVad && feat.vadHits > 0) {
-      sum += pVad[c] * 0.24;
-      totalW += 0.24;
+      sum += pVad[c] * 0.18;
+      totalW += 0.18;
     }
 
     if (pProsody) {
-      const prosodyWeight = hasTextFeatures ? 0.34 : 0.9;
+      const prosodyWeight = hasTextFeatures || anchorResult.hits > 0 ? 0.3 : 0.92;
       sum += pProsody[c] * prosodyWeight;
       totalW += prosodyWeight;
     }
 
     if (params.selectedPrior) {
       const priorProb = emotion === params.selectedPrior ? 0.72 : 0.056;
-      const priorWeight = hasTextFeatures || pProsody ? 0.32 : 1.0;
+      const priorWeight = hasTextFeatures || pProsody ? 0.28 : 1.0;
       sum += priorProb * priorWeight;
       totalW += priorWeight;
     }

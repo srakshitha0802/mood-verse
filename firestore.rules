@@ -218,6 +218,63 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAssessmentSession(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'status', 'initialEmotions', 'initialStress', 'initialCalmness',
+          'initialEnergy', 'initialMood', 'initialNote', 'initialInputMode',
+          'initialVisualQuality', 'initialVisualFeedback', 'activitiesCount',
+          'completedActivities', 'skippedActivities', 'replacedActivities',
+          'helpfulYesCount', 'helpfulLittleCount', 'helpfulNoCount',
+          'finalEmotions', 'finalStress', 'finalCalmness', 'finalEnergy',
+          'finalMood', 'finalNote', 'finalVisualQuality', 'visualComparisonStatus',
+          'summaryText', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'status', 'initialEmotions', 'initialStress', 'initialCalmness',
+          'initialEnergy', 'initialMood', 'initialNote', 'initialInputMode',
+          'initialVisualQuality', 'initialVisualFeedback', 'activitiesCount',
+          'completedActivities', 'skippedActivities', 'replacedActivities',
+          'helpfulYesCount', 'helpfulLittleCount', 'helpfulNoCount',
+          'finalEmotions', 'finalStress', 'finalCalmness', 'finalEnergy',
+          'finalMood', 'finalNote', 'finalVisualQuality', 'visualComparisonStatus',
+          'summaryText', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId == userId
+        && data.status is string && data.status.size() <= 20 && data.status in ['in_progress', 'completed']
+        && data.initialEmotions is list && data.initialEmotions.size() >= 1 && data.initialEmotions.size() <= 11
+        && data.initialEmotions[0] is string && data.initialEmotions[0].size() <= 32
+        && data.initialStress is number && data.initialStress >= 1 && data.initialStress <= 10
+        && data.initialCalmness is number && data.initialCalmness >= 1 && data.initialCalmness <= 10
+        && data.initialEnergy is number && data.initialEnergy >= 1 && data.initialEnergy <= 10
+        && data.initialMood is number && data.initialMood >= 1 && data.initialMood <= 10
+        && data.initialNote is string && data.initialNote.size() <= 500
+        && data.initialInputMode is string && data.initialInputMode.size() <= 24 && data.initialInputMode in ['live_camera', 'image_upload', 'text_fallback', 'self_report_only']
+        && data.initialVisualQuality is string && data.initialVisualQuality.size() <= 16 && data.initialVisualQuality in ['good', 'limited', 'unreliable', 'none']
+        && data.initialVisualFeedback is string && data.initialVisualFeedback.size() <= 16 && data.initialVisualFeedback in ['yes', 'partly', 'no', 'not_sure', 'none']
+        && data.activitiesCount is int && data.activitiesCount >= 0 && data.activitiesCount <= 12
+        && data.completedActivities is list && data.completedActivities.size() <= 12
+        && (data.completedActivities.size() == 0 || (data.completedActivities[0] is string && data.completedActivities[0].size() <= 120))
+        && data.skippedActivities is list && data.skippedActivities.size() <= 12
+        && (data.skippedActivities.size() == 0 || (data.skippedActivities[0] is string && data.skippedActivities[0].size() <= 120))
+        && data.replacedActivities is list && data.replacedActivities.size() <= 12
+        && (data.replacedActivities.size() == 0 || (data.replacedActivities[0] is string && data.replacedActivities[0].size() <= 120))
+        && data.helpfulYesCount is int && data.helpfulYesCount >= 0 && data.helpfulYesCount <= 12
+        && data.helpfulLittleCount is int && data.helpfulLittleCount >= 0 && data.helpfulLittleCount <= 12
+        && data.helpfulNoCount is int && data.helpfulNoCount >= 0 && data.helpfulNoCount <= 12
+        && data.finalEmotions is list && data.finalEmotions.size() <= 11
+        && (data.finalEmotions.size() == 0 || (data.finalEmotions[0] is string && data.finalEmotions[0].size() <= 32))
+        && data.finalStress is number && data.finalStress >= 0 && data.finalStress <= 10
+        && data.finalCalmness is number && data.finalCalmness >= 0 && data.finalCalmness <= 10
+        && data.finalEnergy is number && data.finalEnergy >= 0 && data.finalEnergy <= 10
+        && data.finalMood is number && data.finalMood >= 0 && data.finalMood <= 10
+        && data.finalNote is string && data.finalNote.size() <= 500
+        && data.finalVisualQuality is string && data.finalVisualQuality.size() <= 16 && data.finalVisualQuality in ['good', 'limited', 'unreliable', 'none']
+        && data.visualComparisonStatus is string && data.visualComparisonStatus.size() <= 16 && data.visualComparisonStatus in ['comparable', 'inconclusive', 'unavailable']
+        && data.summaryText is string && data.summaryText.size() <= 600
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /users/{userId} {
@@ -371,6 +428,42 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(eventId);
+      }
+
+      // Emotional Assessment & Before/After Comparison Summaries (No raw photos or landmarks)
+      match /assessmentSessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidAssessmentSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidAssessmentSession(incoming(), userId)
+          && existing().status == 'in_progress'
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'initialVisualFeedback', 'activitiesCount',
+              'completedActivities', 'skippedActivities', 'replacedActivities',
+              'helpfulYesCount', 'helpfulLittleCount', 'helpfulNoCount',
+              'finalEmotions', 'finalStress', 'finalCalmness', 'finalEnergy',
+              'finalMood', 'finalNote', 'finalVisualQuality',
+              'visualComparisonStatus', 'summaryText', 'updatedAt'
+            ])
+          )
+          && userProfileExists(userId);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
       }
     }
   }

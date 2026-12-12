@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { GoogleGenAI } from "@google/genai";
 import { createApp } from "../server/app.ts";
 import type { AuthenticatedUser, TokenVerifier } from "../server/auth.ts";
+import type { MongoStoreAdapter } from "../server/mongodb.ts";
 
 const MEMBER_USER: AuthenticatedUser = {
   uid: "member-uid-001",
@@ -22,6 +23,7 @@ const ADMIN_USER: AuthenticatedUser = {
 
 function createTestHarness(options?: {
   aiRateLimit?: { windowMs: number; maxRequests: number };
+  mongoStore?: MongoStoreAdapter;
 }) {
   const tokenVerifier: TokenVerifier = {
     async verify(token: string) {
@@ -109,6 +111,7 @@ function createTestHarness(options?: {
     isProduction: true,
     strictFrameOptions: true,
     aiRateLimit: options?.aiRateLimit ?? { windowMs: 60_000, maxRequests: 30 },
+    mongoStore: options?.mongoStore,
   });
 }
 
@@ -378,5 +381,132 @@ describe("Moodverse Backend Security, RBAC, CORS, Rate Limiting & SEO", () => {
     expect(sitemap.text).toContain("?module=scanner");
     expect(sitemap.text).toContain("?module=rewards");
     expect(sitemap.text).toContain("?module=care");
+  });
+
+  it("handles MongoDB /api/db/* auth, user isolation, Zod validation, NoSQL injection blocking, and unconfigured fallback", async () => {
+    // 1. Unconfigured MongoDB returns 200 status (connected: false) and 503 on data endpoints
+    const unconfiguredStore: MongoStoreAdapter = {
+      isConfigured: () => false,
+      getStatus: async () => ({
+        configured: false,
+        connected: false,
+        storage: "firestore-fallback",
+        dbName: "moodverse",
+      }),
+      listOcularScans: async () => {
+        throw new Error("MONGODB_NOT_CONNECTED");
+      },
+      saveOcularScan: async (_u, rec) => rec,
+      listOcularCalibrations: async () => [],
+      saveOcularCalibration: async (_u, rec) => rec,
+      clearOcularCalibrations: async () => 0,
+      listMoodEntries: async () => [],
+      saveMoodEntry: async (_u, rec) => rec,
+      deleteMoodEntry: async () => false,
+      listDailyUpdates: async () => [],
+      upsertDailyUpdate: async (_u, _d, rec) => rec,
+      listJournalEntries: async () => [],
+      saveJournalEntry: async (_u, rec) => rec,
+      deleteJournalEntry: async () => false,
+      listCbtReframes: async () => [],
+      saveCbtReframe: async (_u, rec) => rec,
+      deleteCbtReframe: async () => false,
+      listRewardEvents: async () => [],
+      saveRewardEvent: async (_u, rec) => ({ created: true, event: rec }),
+    };
+
+    const { app: offlineApp } = createTestHarness({ mongoStore: unconfiguredStore });
+    const unauthStatus = await request(offlineApp).get("/api/db/status");
+    expect(unauthStatus.status).toBe(401);
+
+    const offlineStatus = await request(offlineApp)
+      .get("/api/db/status")
+      .set("Authorization", "Bearer valid-member-token");
+    expect(offlineStatus.status).toBe(200);
+    expect(offlineStatus.body).toEqual({
+      configured: false,
+      connected: false,
+      storage: "firestore-fallback",
+      dbName: "moodverse",
+    });
+
+    const offlineList = await request(offlineApp)
+      .get("/api/db/ocular-scans")
+      .set("Authorization", "Bearer valid-member-token");
+    expect(offlineList.status).toBe(503);
+    expect(offlineList.body.code).toBe("MONGODB_NOT_CONNECTED");
+
+    // 2. Configured MongoDB enforces per-user isolation & rejects NoSQL injection
+    const calStore = new Map<string, Array<Record<string, unknown>>>();
+    const mockMongo: MongoStoreAdapter = {
+      ...unconfiguredStore,
+      isConfigured: () => true,
+      getStatus: async () => ({
+        configured: true,
+        connected: true,
+        storage: "mongodb",
+        dbName: "moodverse",
+      }),
+      listOcularCalibrations: async (userId) => calStore.get(userId) ?? [],
+      saveOcularCalibration: async (userId, record) => {
+        const current = calStore.get(userId) ?? [];
+        const doc = { ...record, userId };
+        calStore.set(userId, [doc, ...current]);
+        return doc;
+      },
+      clearOcularCalibrations: async (userId) => {
+        const count = (calStore.get(userId) ?? []).length;
+        calStore.set(userId, []);
+        return count;
+      },
+    };
+
+    const { app: liveApp } = createTestHarness({ mongoStore: mockMongo });
+    const validFeatures = {
+      earLeft: 0.27,
+      earRight: 0.27,
+      blinkRatePerMin: 15,
+      eyeWide: 0.08,
+      eyeSquint: 0.34,
+      browInnerUp: 0.1,
+      browDown: 0.04,
+      browOuterUp: 0.18,
+      cheekSquint: 0.42,
+      gazeStability: 0.82,
+      gazeDownward: 0.12,
+      gazeAversion: 0.09,
+      eyelidPtosis: 0.05,
+      browAsymmetry: 0.06,
+      smileIntensity: 0.65,
+      frownTension: 0.03,
+    };
+
+    const saveRes = await request(liveApp)
+      .post("/api/db/ocular-calibrations")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ id: "cal-test-1", emotion: "Happy", features: validFeatures });
+    expect(saveRes.status).toBe(201);
+    expect(saveRes.body.item.userId).toBe(MEMBER_USER.uid);
+
+    // Admin user cannot see member's calibrations (strict userId isolation)
+    const adminList = await request(liveApp)
+      .get("/api/db/ocular-calibrations")
+      .set("Authorization", "Bearer valid-admin-token");
+    expect(adminList.status).toBe(200);
+    expect(adminList.body.items).toHaveLength(0);
+
+    // Member sees their own calibration
+    const memberList = await request(liveApp)
+      .get("/api/db/ocular-calibrations")
+      .set("Authorization", "Bearer valid-member-token");
+    expect(memberList.status).toBe(200);
+    expect(memberList.body.items).toHaveLength(1);
+
+    // NoSQL operator injection is blocked with 400
+    const nosqlAttempt = await request(liveApp)
+      .post("/api/db/ocular-calibrations")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ emotion: { $ne: null }, features: validFeatures });
+    expect(nosqlAttempt.status).toBe(400);
   });
 });

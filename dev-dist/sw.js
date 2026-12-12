@@ -78,12 +78,12 @@ define(['./workbox-cd5fc262'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "0.mgst3ng7u3o"
+    "revision": "0.o27qsr3f8eg"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
     allowlist: [/^\/$/],
-    denylist: [/^\/api\//, /^\/games\//, /^\/\.well-known\//]
+    denylist: [/^\/api\//, /^\/games\//, /^\/\.well-known\//, /^\/robots\.txt$/, /^\/sitemap\.xml$/]
   }));
   workbox.registerRoute(/^\/api\/.*/i, new workbox.NetworkOnly(), 'GET');
   workbox.registerRoute(/^https:\/\/cdnjs\.cloudflare\.com\/.*/i, new workbox.CacheFirst({

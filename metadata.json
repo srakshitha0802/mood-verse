@@ -1,6 +1,6 @@
 {
   "name": "Moodverse",
   "description": "Find daily calm with Moodverse: a 100% free wellness sanctuary with human voice companions in 17 languages, AI Mood Scanner, VR rooms, games, and journaling.",
-  "requestFramePermissions": ["microphone"],
+  "requestFramePermissions": ["microphone", "camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

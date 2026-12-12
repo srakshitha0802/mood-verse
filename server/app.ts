@@ -36,10 +36,23 @@ import {
   auraPlanSchema,
   auraReframeSchema,
   liveVoiceMessageSchema,
+  mongoCbtReframeCreateSchema,
+  mongoDailyUpdateUpsertSchema,
+  mongoJournalEntryCreateSchema,
+  mongoMoodEntryCreateSchema,
+  mongoOcularCalibrationCreateSchema,
+  mongoOcularScanCreateSchema,
+  mongoRewardEventCreateSchema,
   moodScanSchema,
+  safeDateKeySchema,
+  safeRecordIdSchema,
   sanitizeText,
   stripAndValidateBase64Image,
 } from "./validation.ts";
+import {
+  createMongoStoreAdapter,
+  type MongoStoreAdapter,
+} from "./mongodb.ts";
 import {
   AURA_CHAT_SYSTEM_INSTRUCTION,
   buildVoiceSystemInstruction,
@@ -157,7 +170,7 @@ async function generateContentResilient(
     if (!isTransient) throw primaryErr;
     return await ai.models.generateContent({
       ...params,
-      model: "gemini-3.1-flash-lite",
+      model: "gemini-3.5-flash-lite",
     });
   }
 }
@@ -189,12 +202,14 @@ export interface CreateAppOptions {
   tokenVerifier?: TokenVerifier;
   geminiClientProvider?: GeminiClientProvider;
   wsTicketStore?: WsTicketStore;
+  mongoStore?: MongoStoreAdapter;
   cors?: CorsConfig;
   isProduction?: boolean;
   strictFrameOptions?: boolean;
   aiRateLimit?: { windowMs: number; maxRequests: number };
   ticketRateLimit?: { windowMs: number; maxRequests: number };
   adminRateLimit?: { windowMs: number; maxRequests: number };
+  dbRateLimit?: { windowMs: number; maxRequests: number };
   ssrHtmlTemplate?: string;
 }
 
@@ -203,6 +218,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const tokenVerifier = options.tokenVerifier ?? createFirebaseTokenVerifier();
   const getGeminiClient = options.geminiClientProvider ?? defaultGeminiClient;
   const wsTicketStore = options.wsTicketStore ?? new WsTicketStore();
+  const mongoStore = options.mongoStore ?? createMongoStoreAdapter();
 
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
@@ -266,6 +282,11 @@ export function createApp(options: CreateAppOptions = {}) {
     windowMs: options.adminRateLimit?.windowMs ?? 60_000,
     maxRequests: options.adminRateLimit?.maxRequests ?? 20,
   });
+  const dbRateLimit = createRateLimiter({
+    keyPrefix: "db",
+    windowMs: options.dbRateLimit?.windowMs ?? 60_000,
+    maxRequests: options.dbRateLimit?.maxRequests ?? 90,
+  });
 
   // Dynamic SEO endpoints: robots.txt and sitemap.xml
   app.get("/robots.txt", (req, res) => {
@@ -321,9 +342,14 @@ export function createApp(options: CreateAppOptions = {}) {
     ]);
   });
 
-  // Public health check (no PII or secrets exposed)
+  // Public health check (AWS App Runner / ECS / ALB ready; no PII or secrets exposed)
   app.get("/api/health", (_req, res) => {
-    res.json({ status: "ok", service: "moodverse" });
+    res.json({
+      status: "ok",
+      service: "moodverse",
+      timestamp: new Date().toISOString(),
+      uptimeSec: Math.round(process.uptime()),
+    });
   });
 
   // Admin-only RBAC Security Posture endpoint (strictly enforces role === "admin")
@@ -711,12 +737,18 @@ Return exactly 3 short, practical steps mapped to Moodverse modules:
           modality,
           text: cleanText = "",
           imageBase64,
+          eyeCropBase64,
           imageMimeType,
           prosody,
+          ocularBiometrics,
+          ragEvidence,
           localScores,
         } = parsedInput.data;
 
         const hasImage = Boolean(imageBase64 && imageBase64.trim().length > 0);
+        const hasEyeCrop = Boolean(
+          eyeCropBase64 && eyeCropBase64.trim().length > 0
+        );
         const parts: Array<
           | { text: string }
           | { inlineData: { mimeType: string; data: string } }
@@ -731,6 +763,19 @@ Return exactly 3 short, practical steps mapped to Moodverse modules:
             inlineData: {
               mimeType: imageMimeType ?? "image/jpeg",
               data: validatedImg.data,
+            },
+          });
+        }
+
+        if (hasEyeCrop && eyeCropBase64) {
+          const validatedEyeCrop = stripAndValidateBase64Image(eyeCropBase64);
+          if (!validatedEyeCrop.valid) {
+            return res.status(400).json({ error: validatedEyeCrop.reason });
+          }
+          parts.push({
+            inlineData: {
+              mimeType: "image/jpeg",
+              data: validatedEyeCrop.data,
             },
           });
         }
@@ -750,18 +795,75 @@ Return exactly 3 short, practical steps mapped to Moodverse modules:
             )}%, Brightness: ${Math.round(prosody.brightnessHz ?? 0)} Hz`
           : "Not provided";
 
+        const ocularSummary = ocularBiometrics
+          ? `EAR-L/R: ${ocularBiometrics.earLeft.toFixed(2)}/${ocularBiometrics.earRight.toFixed(
+              2
+            )}, Blink Rate: ${ocularBiometrics.blinkRatePerMin.toFixed(
+              1
+            )}/min, AU5 EyeWide: ${Math.round(
+              ocularBiometrics.eyeWide * 100
+            )}%, AU7 EyeSquint: ${Math.round(
+              ocularBiometrics.eyeSquint * 100
+            )}%, AU1 BrowInnerUp: ${Math.round(
+              ocularBiometrics.browInnerUp * 100
+            )}%, AU4 BrowDown: ${Math.round(
+              ocularBiometrics.browDown * 100
+            )}%, AU2 BrowOuterUp: ${Math.round(
+              ocularBiometrics.browOuterUp * 100
+            )}%, AU6 Duchenne CheekSquint: ${Math.round(
+              ocularBiometrics.cheekSquint * 100
+            )}%, AU12 Smile: ${Math.round(
+              (ocularBiometrics.smileIntensity ?? 0) * 100
+            )}%, AU15/23 Frown/Tension: ${Math.round(
+              (ocularBiometrics.frownTension ?? 0) * 100
+            )}%, Gaze Stability: ${Math.round(
+              ocularBiometrics.gazeStability * 100
+            )}%, Downward Gaze: ${Math.round(
+              ocularBiometrics.gazeDownward * 100
+            )}%, Gaze Aversion: ${Math.round(
+              ocularBiometrics.gazeAversion * 100
+            )}%, AU43 Eyelid Ptosis: ${Math.round(
+              ocularBiometrics.eyelidPtosis * 100
+            )}%, Periorbital Asymmetry: ${Math.round(
+              ocularBiometrics.browAsymmetry * 100
+            )}%, Baseline Calibrated: ${ocularBiometrics.baselineCalibrated ? "Yes" : "No"}`
+          : "Not provided";
+
+        const ragSummary =
+          Array.isArray(ragEvidence) && ragEvidence.length > 0
+            ? ragEvidence
+                .map(
+                  (doc, i) =>
+                    `${i + 1}. [${doc.emotion} · ${Math.round(doc.similarity)}% cosine match] ${doc.title} (${doc.source}) — FACS: ${doc.facsPattern} — ${doc.clinicalSummary}`
+                )
+                .join("\n")
+            : "Not provided";
+
+        const isEyesModality = modality === "eyes";
+
         parts.push({
-          text: `Analyze the user's current emotional state for Moodverse Mood Scanner.
+          text: `Analyze the user's current emotional state for Moodverse Mood Scanner using Multimodal Vision + Retrieval-Augmented Generation (RAG).
 Scan modality: ${modality}
 User reflection / spoken transcript: ${cleanText ? `"${cleanText}"` : "(none provided)"}
 Vocal prosody metrics (RAVDESS-mapped): ${prosodySummary}
-Local trained GoEmotions + NRC-VAD ensemble prior: ${localHint}
+Periocular & Facial FACS Biometrics (MediaPipe 478-landmark + 52 ARKit blendshapes): ${ocularSummary}
+${
+  isEyesModality
+    ? `Experimental local ocular model prior (trained on a synthetic feature benchmark — NOT validated on real human emotion datasets; rely on direct visual inspection and user text first): ${localHint}`
+    : `Local trained text + prosody ensemble prior: ${localHint}`
+}
+Retrieved Synthetic FACS Reference Profiles (Top-3 Cosine Similarity Matches — hand-authored reference templates, not real patient records):
+${ragSummary}
 
 Instructions:
-1. If an image is attached, observe visible Facial Action Coding System (FACS) micro-expression cues gently (e.g. AU4 brow furrow, AU6/AU12 smile, AU15 lip corners, AU43 eyelid heaviness, jaw/shoulder posture). Never judge identity, age, or medical diagnosis. If no face is visible in the image, state that gently in detectedSignals and rely on text/prosody.
-2. Fuse all available cues into calibrated probabilities across EXACTLY these 6 emotions summing to 100: Calm, Happy, Stressed, Anxious, Sad, Burnout.
+1. ${
+            isEyesModality
+              ? "VISUAL-FIRST OCULAR & PERIOCULAR VERIFICATION: Inspect the attached full face image AND zoomed periocular eye crop directly FIRST before trusting raw landmark averages. Real webcam lighting, glasses, almond eyes, and laptop camera angles can skew raw landmark ratios—trust what you genuinely observe! Specifically distinguish: Happy (AU6 cheek crinkles + AU12 warm smile), Calm (soft relaxed lids, neutral relaxed brow, steady gentle gaze), Stressed (AU4 furrowed brow + AU7 squint/jaw/lip tension), Anxious (AU1+AU2+AU5 wide/vigilant eyes or darting/tense brow), Sad (AU1 oblique inner-brow raise + AU15 downward lip corners + soft moist/downward gaze), Burnout (AU43 heavy drooping eyelids + flat depleted gaze + low muscle tone). Never make medical diagnoses, judge identity/age, or present outputs as clinically validated."
+              : "If an image is attached, observe visible Facial Action Coding System (FACS) micro-expression cues directly FIRST (Happy: AU6/AU12 genuine smile; Calm: soft relaxed brow & lids; Stressed: AU4 brow furrow & lip/jaw tension; Anxious: AU1+AU5 wide vigilant eyes & nervous brow; Sad: AU1 inner-brow sadness lift & AU15 downward corners; Burnout: AU43 heavy lids & flat low-energy expression). Never judge identity, age, or medical diagnosis. If text is provided, strictly honor negations (e.g. 'not happy' is Sad, 'not stressed anymore' is Calm)."
+          }
+2. Cross-reference your visual inspection with the retrieved reference profiles, periocular biometrics, vocal prosody, and user text to produce relative model scores across EXACTLY these 6 emotions summing to 100 (exploratory relative scores, not calibrated clinical probabilities): Calm, Happy, Stressed, Anxious, Sad, Burnout.
 3. Estimate Russell Circumplex affective coordinates (0-100): valence (pleasantness), arousal (energy/activation), dominance (sense of control/agency).
-4. Recommend one Moodverse module ("breathing", "voice", "aura", "psychology", "vr", "games", "soundscapes", "care") and one relief game ("meadow", "origami", "turbo", "kintsugi", "mochi", "lumina", "strawberry", "bubbles", "starlight").`,
+4. Recommend one primary Moodverse module ("breathing", "voice", "aura", "psychology", "vr", "games", "soundscapes", "care"), one relief game ("meadow", "origami", "turbo", "kintsugi", "mochi", "lumina", "strawberry", "bubbles", "starlight"), AND a 3-to-4 step recommendedChecklist of specific Moodverse activities tailored to reduce stress and shift this exact mood before a follow-up scan.`,
         });
 
         const ai = getGeminiClient();
@@ -770,7 +872,7 @@ Instructions:
           contents: [{ role: "user", parts }],
           config: {
             systemInstruction:
-              "You are Moodverse's empathetic affective computing engine trained in FACS micro-expressions, Russell's Circumplex (Valence-Arousal-Dominance), and evidence-based wellness triage. Keep insights warm, concise, grounded, and non-diagnostic.",
+              "You are Moodverse's empathetic affective computing and ocular micro-expression engine using periocular FACS cues (AU1, AU2, AU4, AU5, AU6, AU7, AU43), eye-gaze dynamics, Russell's Circumplex (Valence-Arousal-Dominance), and wellness triage. Keep insights warm, concise, grounded, and non-diagnostic; frame emotion outputs as relative exploratory signals rather than confirmed diagnoses.",
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.OBJECT,
@@ -782,7 +884,8 @@ Instructions:
                 },
                 scores: {
                   type: Type.OBJECT,
-                  description: "Calibrated integer percentages (0-100) summing to 100",
+                  description:
+                    "Relative integer model scores (0-100) summing to 100 (exploratory signals, not calibrated probabilities)",
                   properties: {
                     Calm: { type: Type.INTEGER },
                     Happy: { type: Type.INTEGER },
@@ -812,12 +915,12 @@ Instructions:
                 detectedSignals: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
-                  description: "2 to 4 concise observed emotional, vocal, or visual cues",
+                  description: "2 to 4 concise observed ocular, emotional, vocal, or visual cues",
                 },
                 actionUnits: {
                   type: Type.ARRAY,
                   description:
-                    "Only when an image with a visible face is attached: up to 3 FACS Action Units (empty array if no face image)",
+                    "When an image or ocular biometrics are attached: up to 4 FACS Action Units (prioritize AU1, AU2, AU4, AU5, AU6, AU7, AU43)",
                   items: {
                     type: Type.OBJECT,
                     properties: {
@@ -845,6 +948,30 @@ Instructions:
                   type: Type.STRING,
                   description:
                     "One of: meadow, origami, turbo, kintsugi, mochi, lumina, strawberry, bubbles, starlight",
+                },
+                recommendedChecklist: {
+                  type: Type.ARRAY,
+                  description:
+                    "3 to 4 concrete Moodverse relief actions the user can complete before taking a follow-up comparison scan",
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      subtitle: { type: Type.STRING },
+                      durationMin: { type: Type.INTEGER },
+                      targetModule: {
+                        type: Type.STRING,
+                        description:
+                          "One of: breathing, voice, aura, psychology, vr, games, soundscapes, care",
+                      },
+                      targetGameId: {
+                        type: Type.STRING,
+                        description:
+                          "Optional game id when targetModule is games",
+                      },
+                    },
+                    required: ["title", "subtitle", "durationMin", "targetModule"],
+                  },
                 },
               },
               required: [
@@ -966,7 +1093,8 @@ Instructions:
           : "meadow";
 
         const actionUnits =
-          hasImage && Array.isArray(parsed.actionUnits)
+          (hasImage || hasEyeCrop || Boolean(ocularBiometrics)) &&
+          Array.isArray(parsed.actionUnits)
             ? parsed.actionUnits
                 .filter((au): au is Record<string, unknown> =>
                   Boolean(au && typeof au === "object")
@@ -990,7 +1118,32 @@ Instructions:
               .slice(0, 5)
           : [];
 
-        return res.json({
+        const recommendedChecklist = Array.isArray(parsed.recommendedChecklist)
+          ? parsed.recommendedChecklist
+              .filter((item): item is Record<string, unknown> =>
+                Boolean(item && typeof item === "object")
+              )
+              .slice(0, 4)
+              .map((item, idx) => {
+                const mod = VALID_SCAN_MODULES.has(String(item.targetModule || ""))
+                  ? String(item.targetModule)
+                  : recommendedModule;
+                const game = VALID_SCAN_GAMES.has(String(item.targetGameId || ""))
+                  ? String(item.targetGameId)
+                  : undefined;
+                return {
+                  id: `ai-step-${idx + 1}`,
+                  title: String(item.title || "Guided Relief Step").slice(0, 80),
+                  subtitle: String(item.subtitle || "Short evidence-based mood reset").slice(0, 140),
+                  durationMin: Math.max(1, Math.min(20, Math.round(Number(item.durationMin) || 3))),
+                  targetModule: mod,
+                  ...(mod === "games" && game ? { targetGameId: game } : {}),
+                  completed: false,
+                };
+              })
+          : undefined;
+
+        const finalScanPayload = {
           primaryEmotion,
           scores: calibratedScores,
           affect: {
@@ -1002,7 +1155,7 @@ Instructions:
           actionUnits,
           clinicalInsight: String(
             parsed.clinicalInsight ||
-              "Your emotional signals have been analyzed across facial, vocal, and text cues."
+              "Your emotional signals have been analyzed across ocular, facial, vocal, and text cues."
           ).slice(0, 600),
           recommendedModule,
           recommendedTitle: String(
@@ -1013,7 +1166,29 @@ Instructions:
               "A brief intentional practice matched to your current affective state."
           ).slice(0, 300),
           recommendedGameId,
-        });
+          ...(recommendedChecklist && recommendedChecklist.length > 0
+            ? { recommendedChecklist }
+            : {}),
+          engineUsed: isEyesModality
+            ? "Hybrid ResMLP + Vector RAG + Gemini Vision"
+            : "Multimodal AI + Trained ML",
+          modalityUsed: modality,
+          ...(ocularBiometrics ? { ocularBiometrics } : {}),
+          ...(ragEvidence && ragEvidence.length > 0 ? { ragEvidence } : {}),
+          timestamp: Date.now(),
+        };
+
+        // Best-effort non-blocking archive into MongoDB when configured
+        const authedUid = (req as AuthenticatedRequest).user?.uid;
+        if (authedUid && mongoStore.isConfigured()) {
+          void mongoStore
+            .saveOcularScan(authedUid, finalScanPayload)
+            .catch(() => {
+              // Non-blocking storage archive
+            });
+        }
+
+        return res.json(finalScanPayload);
       } catch (err: unknown) {
         console.error("[Mood Scanner Error]", err);
         const formatted = formatFriendlyAiError(
@@ -1021,6 +1196,366 @@ Instructions:
           "Could not complete the multimodal scan right now. Please try again or run the Local Trained Model."
         );
         return res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  );
+
+  // ============================================================================
+  // Authenticated MongoDB Persistent Storage Endpoints (/api/db/*)
+  // Every operation strictly scopes to req.user.uid (Firebase RS256 verified)
+  // ============================================================================
+  const handleMongoRouteError = (err: unknown, res: express.Response) => {
+    const msg = err instanceof Error ? err.message : String(err || "");
+    if (msg === "MONGODB_NOT_CONNECTED") {
+      return res.status(503).json({
+        error:
+          "MongoDB is not connected yet. Add MONGODB_URI to your environment secrets to enable MongoDB cloud storage.",
+        code: "MONGODB_NOT_CONNECTED",
+      });
+    }
+    console.error("[MongoDB API Error]", msg);
+    return res
+      .status(500)
+      .json({ error: "Database operation could not be completed right now." });
+  };
+
+  app.get(
+    "/api/db/status",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (_req, res) => {
+      const status = await mongoStore.getStatus();
+      return res.json(status);
+    }
+  );
+
+  // Ocular & Mood Scan History
+  app.get(
+    "/api/db/ocular-scans",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const items = await mongoStore.listOcularScans(req.user!.uid, 50);
+        return res.json({ items });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.post(
+    "/api/db/ocular-scans",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const parsed = mongoOcularScanCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || "Invalid ocular scan payload.",
+        });
+      }
+      try {
+        const saved = await mongoStore.saveOcularScan(req.user!.uid, parsed.data);
+        return res.status(201).json({ item: saved });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  // Personal Eye Calibrations (synced across devices for hybrid neural retraining)
+  app.get(
+    "/api/db/ocular-calibrations",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const items = await mongoStore.listOcularCalibrations(req.user!.uid);
+        return res.json({ items });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.post(
+    "/api/db/ocular-calibrations",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const parsed = mongoOcularCalibrationCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error:
+            parsed.error.issues[0]?.message || "Invalid ocular calibration payload.",
+        });
+      }
+      try {
+        const saved = await mongoStore.saveOcularCalibration(
+          req.user!.uid,
+          parsed.data
+        );
+        return res.status(201).json({ item: saved });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.delete(
+    "/api/db/ocular-calibrations",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const deletedCount = await mongoStore.clearOcularCalibrations(req.user!.uid);
+        return res.json({ deletedCount });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  // Mood Entries
+  app.get(
+    "/api/db/mood-entries",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const items = await mongoStore.listMoodEntries(req.user!.uid);
+        return res.json({ items });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.post(
+    "/api/db/mood-entries",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const parsed = mongoMoodEntryCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || "Invalid mood entry payload.",
+        });
+      }
+      try {
+        const saved = await mongoStore.saveMoodEntry(req.user!.uid, parsed.data);
+        return res.status(201).json({ item: saved });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.delete(
+    "/api/db/mood-entries/:id",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const idCheck = safeRecordIdSchema.safeParse(req.params.id);
+      if (!idCheck.success) {
+        return res.status(400).json({ error: "Invalid mood entry ID." });
+      }
+      try {
+        const deleted = await mongoStore.deleteMoodEntry(req.user!.uid, idCheck.data);
+        return res.json({ deleted });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  // Daily Check-in Updates
+  app.get(
+    "/api/db/daily-updates",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const items = await mongoStore.listDailyUpdates(req.user!.uid);
+        return res.json({ items });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.put(
+    "/api/db/daily-updates/:dateKey",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const keyCheck = safeDateKeySchema.safeParse(req.params.dateKey);
+      if (!keyCheck.success) {
+        return res.status(400).json({ error: "Date key must be YYYY-MM-DD." });
+      }
+      const parsed = mongoDailyUpdateUpsertSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || "Invalid daily update payload.",
+        });
+      }
+      try {
+        const saved = await mongoStore.upsertDailyUpdate(
+          req.user!.uid,
+          keyCheck.data,
+          parsed.data
+        );
+        return res.json({ item: saved });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  // Private Journal Entries
+  app.get(
+    "/api/db/journal-entries",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const items = await mongoStore.listJournalEntries(req.user!.uid);
+        return res.json({ items });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.post(
+    "/api/db/journal-entries",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const parsed = mongoJournalEntryCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || "Invalid journal entry payload.",
+        });
+      }
+      try {
+        const saved = await mongoStore.saveJournalEntry(req.user!.uid, parsed.data);
+        return res.status(201).json({ item: saved });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.delete(
+    "/api/db/journal-entries/:id",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const idCheck = safeRecordIdSchema.safeParse(req.params.id);
+      if (!idCheck.success) {
+        return res.status(400).json({ error: "Invalid journal entry ID." });
+      }
+      try {
+        const deleted = await mongoStore.deleteJournalEntry(
+          req.user!.uid,
+          idCheck.data
+        );
+        return res.json({ deleted });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  // CBT Thought Reframes
+  app.get(
+    "/api/db/cbt-reframes",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const items = await mongoStore.listCbtReframes(req.user!.uid);
+        return res.json({ items });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.post(
+    "/api/db/cbt-reframes",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const parsed = mongoCbtReframeCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || "Invalid CBT reframe payload.",
+        });
+      }
+      try {
+        const saved = await mongoStore.saveCbtReframe(req.user!.uid, parsed.data);
+        return res.status(201).json({ item: saved });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.delete(
+    "/api/db/cbt-reframes/:id",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const idCheck = safeRecordIdSchema.safeParse(req.params.id);
+      if (!idCheck.success) {
+        return res.status(400).json({ error: "Invalid CBT reframe ID." });
+      }
+      try {
+        const deleted = await mongoStore.deleteCbtReframe(
+          req.user!.uid,
+          idCheck.data
+        );
+        return res.json({ deleted });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  // Streak & Game Rewards
+  app.get(
+    "/api/db/reward-events",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const items = await mongoStore.listRewardEvents(req.user!.uid);
+        return res.json({ items });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.post(
+    "/api/db/reward-events",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const parsed = mongoRewardEventCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || "Invalid reward event payload.",
+        });
+      }
+      try {
+        const result = await mongoStore.saveRewardEvent(req.user!.uid, parsed.data);
+        return res.status(result.created ? 201 : 200).json(result);
+      } catch (err) {
+        return handleMongoRouteError(err, res);
       }
     }
   );

@@ -9,7 +9,9 @@ import {
   Flame,
   Gamepad2,
   HeartPulse,
+  Moon,
   Send,
+  Sun,
   X,
   ArrowRight,
 } from "lucide-react";
@@ -37,6 +39,7 @@ interface NotificationCenterModalProps {
   onMarkRead: (id: string) => void;
   onMarkAllRead: () => void;
   onSendTestNotification: () => Promise<boolean>;
+  onSendCarePreview?: (slot: "morning" | "evening") => Promise<boolean>;
   onNavigate: (module: ModuleId) => void;
 }
 
@@ -60,6 +63,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onMarkRead,
   onMarkAllRead,
   onSendTestNotification,
+  onSendCarePreview,
   onNavigate,
 }) => {
   const [permission, setPermission] = useState<BrowserNotificationPermission>(
@@ -125,6 +129,10 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         return <Flame className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />;
       case "recovery_insight":
         return <HeartPulse className="h-4 w-4 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />;
+      case "morning_care":
+        return <Sun className="h-4 w-4 text-amber-500 dark:text-amber-400 shrink-0" aria-hidden="true" />;
+      case "evening_care":
+        return <Moon className="h-4 w-4 text-indigo-500 dark:text-indigo-400 shrink-0" aria-hidden="true" />;
       default:
         return <BellRing className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />;
     }
@@ -169,6 +177,139 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
 
         {/* Scrollable Content */}
         <div className="app-scroll flex-1 overflow-y-auto px-5 py-4 space-y-5">
+          {/* 9 AM Morning & 9 PM Evening Affectionate Care Messages */}
+          <section
+            aria-label="Daily caring messages"
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-4 space-y-3.5"
+          >
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Daily Caring Messages (9 AM &amp; 9 PM)
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                Warm morning encouragement to be happy and soothing night care so you don&apos;t stress out.
+              </p>
+            </div>
+
+            {/* 9:00 AM Morning Care Row */}
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sun className="h-4 w-4 text-amber-500 shrink-0" />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                      Morning Care · Be Happy
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Daily uplifting message
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={reminders.morningCareEnabled !== false}
+                  aria-label="Toggle morning caring notification"
+                  onClick={() =>
+                    onUpdateReminders({
+                      ...reminders,
+                      morningCareEnabled: reminders.morningCareEnabled === false,
+                    })
+                  }
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-lg p-1 transition-colors cursor-pointer ${
+                    reminders.morningCareEnabled !== false
+                      ? "bg-amber-500 justify-end"
+                      : "bg-slate-300 dark:bg-slate-700 justify-start"
+                  }`}
+                >
+                  <span className="h-5 w-5 rounded-md bg-white shadow-xs" />
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <input
+                  type="time"
+                  aria-label="Morning care time"
+                  value={reminders.morningTime || "09:00"}
+                  onChange={(e) =>
+                    onUpdateReminders({ ...reminders, morningTime: e.target.value })
+                  }
+                  className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-mono tabular-nums text-slate-900 dark:text-white"
+                />
+                {onSendCarePreview && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onSendCarePreview("morning");
+                      setTestStatus("9:00 AM morning caring message sent to your inbox below.");
+                    }}
+                    className="h-9 px-3 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                  >
+                    Preview 9 AM
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 9:00 PM Evening Care Row */}
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Moon className="h-4 w-4 text-indigo-500 shrink-0" />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                      Evening Care · Don&apos;t Stress Out
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Soothing nightly wind-down
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={reminders.eveningCareEnabled !== false}
+                  aria-label="Toggle evening caring notification"
+                  onClick={() =>
+                    onUpdateReminders({
+                      ...reminders,
+                      eveningCareEnabled: reminders.eveningCareEnabled === false,
+                    })
+                  }
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-lg p-1 transition-colors cursor-pointer ${
+                    reminders.eveningCareEnabled !== false
+                      ? "bg-indigo-600 justify-end"
+                      : "bg-slate-300 dark:bg-slate-700 justify-start"
+                  }`}
+                >
+                  <span className="h-5 w-5 rounded-md bg-white shadow-xs" />
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <input
+                  type="time"
+                  aria-label="Evening care time"
+                  value={reminders.eveningTime || "21:00"}
+                  onChange={(e) =>
+                    onUpdateReminders({ ...reminders, eveningTime: e.target.value })
+                  }
+                  className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-mono tabular-nums text-slate-900 dark:text-white"
+                />
+                {onSendCarePreview && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onSendCarePreview("evening");
+                      setTestStatus("9:00 PM evening caring message sent to your inbox below.");
+                    }}
+                    className="h-9 px-3 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
+                  >
+                    Preview 9 PM
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
           {/* Daily Reminder Schedule Card */}
           <section
             aria-label="Daily reminder schedule"

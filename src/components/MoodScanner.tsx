@@ -5,7 +5,9 @@ import {
   Camera,
   CheckCircle2,
   Cpu,
+  Crosshair,
   Database,
+  Eye,
   FileText,
   Gamepad2,
   Loader2,
@@ -20,15 +22,20 @@ import {
   Upload,
   VideoOff,
 } from "lucide-react";
+import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import {
   EmotionLabel,
   GameId,
   ModelTrainingConfig,
   ModelTrainingReport,
   ModuleId,
+  MoodComparisonSession,
   MoodDatasetSample,
   MoodEntry,
   MoodScanResult,
+  OcularBiometrics,
+  OcularDatasetSample,
+  OcularTrainingConfig,
   VoiceProsodyMetrics,
 } from "../types";
 import { EMOTION_META } from "../utils/sentimentAnalyzer";
@@ -49,15 +56,64 @@ import {
   runTrainedMoodInference,
   trainMoodModel,
 } from "../utils/moodModelEngine";
+import {
+  buildLocalOcularScanResult,
+  clearPersonalCalibrationSamples,
+  DEFAULT_OCULAR_TRAINING_CONFIG,
+  deletePersonalCalibrationSample,
+  EXPERIMENTAL_OCULAR_SCAN_NOTICE,
+  getExperimentalSyntheticOcularModel,
+  getProductionOcularModel,
+  hasPersonalCalibrationConsent,
+  isValidatedProductionOcularModel,
+  loadPersonalCalibrationSamples,
+  OCULAR_BENCHMARK_PRESETS,
+  predictOcularScores,
+  retrieveAffectiveRagEvidence,
+  savePersonalCalibrationSample,
+  setExperimentalSyntheticOcularModel,
+  setPersonalCalibrationConsent,
+  trainSyntheticOcularExperiment,
+  undoLastPersonalCalibrationSample,
+  type TrainedOcularModel,
+} from "../utils/ocularNeuralEngine";
+import {
+  cropEyeRegionBase64,
+  drawOcularHudOverlay,
+  getImageFaceLandmarker,
+  getVideoFaceLandmarker,
+  OcularTemporalTracker,
+} from "../utils/eyeLandmarkTracker";
+import { OcularTrainingLabSection } from "./OcularTrainingLabSection";
+import { MoodComparisonReport } from "./MoodComparisonReport";
+import {
+  attachFollowUpToSession,
+  clearActiveMoodSession,
+  createBaselineSession,
+  loadActiveMoodSession,
+  saveActiveMoodSession,
+  saveComparisonToHistory,
+} from "../utils/moodComparisonEngine";
+import {
+  clearMongoOcularCalibrations,
+  fetchMongoOcularCalibrations,
+  saveMongoOcularCalibration,
+  saveMongoOcularScan,
+} from "../utils/mongoClient";
+import { UnifiedAssessmentWorkflow } from "./UnifiedAssessmentWorkflow";
+import { analyzeTextAssessment } from "../utils/textAssessmentEngine";
+import type { WellnessAssessmentSession } from "../types";
 
 interface MoodScannerProps {
+  userId?: string;
   moodHistory: MoodEntry[];
   onSaveMood: (entry: MoodEntry) => void;
   onNavigate: (module: ModuleId) => void;
   onLaunchGame: (gameId: GameId) => void;
+  onPersistAssessmentSession?: (session: WellnessAssessmentSession) => void;
 }
 
-type ScannerTab = "camera" | "voice" | "text" | "lab";
+type ScannerTab = "assessment" | "eyes" | "camera" | "text" | "lab";
 
 const SAMPLE_REFLECTIONS: Array<{ label: string; text: string }> = [
   {
@@ -126,14 +182,16 @@ interface SpeechRecognitionLike {
 }
 
 export const MoodScanner: React.FC<MoodScannerProps> = ({
+  userId,
   moodHistory,
   onSaveMood,
   onNavigate,
   onLaunchGame,
+  onPersistAssessmentSession,
 }) => {
-  const [activeTab, setActiveTab] = useState<ScannerTab>("camera");
+  const [activeTab, setActiveTab] = useState<ScannerTab>("assessment");
 
-  // Trained ML model state & report
+  // Trained Text ML model state & report
   const [report, setReport] = useState<ModelTrainingReport>(() => getTrainingReport());
   const [trainConfig, setTrainConfig] = useState<ModelTrainingConfig>(() =>
     getActiveTrainingConfig()
@@ -143,18 +201,47 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
   );
   const [isTraining, setIsTraining] = useState(false);
 
+  // Ocular model state: checks validated production registry first; falls back to
+  // clearly labeled experimental synthetic benchmark model when unvalidated.
+  const [ocularModel, setOcularModel] = useState<TrainedOcularModel>(
+    () => getProductionOcularModel() ?? getExperimentalSyntheticOcularModel()
+  );
+  const isOcularModelValidated = isValidatedProductionOcularModel(ocularModel);
+  const [ocularConfig, setOcularConfig] = useState<OcularTrainingConfig>(
+    DEFAULT_OCULAR_TRAINING_CONFIG
+  );
+  const [customOcularSamples, setCustomOcularSamples] = useState<OcularDatasetSample[]>(
+    () => loadPersonalCalibrationSamples()
+  );
+  const [calibrationConsent, setCalibrationConsent] = useState<boolean>(() =>
+    hasPersonalCalibrationConsent()
+  );
+  const [isTrainingOcular, setIsTrainingOcular] = useState(false);
+
   // Shared reflection / context note
   const [reflectionText, setReflectionText] = useState("");
 
-  // Camera state
+  // Camera & real-time Eye/Iris tracking state
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hudCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const ocularTrackerRef = useRef<OcularTemporalTracker>(new OcularTemporalTracker());
+  const lastLandmarksRef = useRef<NormalizedLandmark[] | null>(null);
+  const eyeRafRef = useRef<number | null>(null);
+
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [mirrorCamera, setMirrorCamera] = useState(true);
   const [capturedPreview, setCapturedPreview] = useState<string | null>(null);
+  const [eyeCropPreview, setEyeCropPreview] = useState<string | null>(null);
   const [capturedMime, setCapturedMime] = useState<string>("image/jpeg");
+  const [liveOcular, setLiveOcular] = useState<OcularBiometrics | null>(null);
+  const [baselineCalibrated, setBaselineCalibrated] = useState(false);
+  const [eyeTrackingStatus, setEyeTrackingStatus] = useState<
+    "idle" | "loading" | "tracking" | "no_face" | "fallback"
+  >("idle");
+  const [eyeTrackerNotice, setEyeTrackerNotice] = useState<string | null>(null);
 
   // Voice prosody capture state
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -184,14 +271,218 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
   const [savedNotice, setSavedNotice] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
 
+  // Two-Report Before/After Clinical Comparison Session
+  const [comparisonSession, setComparisonSession] =
+    useState<MoodComparisonSession | null>(() => loadActiveMoodSession(userId));
+  const [scanPhase, setScanPhase] = useState<"baseline" | "followup">(() => {
+    const active = loadActiveMoodSession(userId);
+    return active && !active.followUpScan ? "followup" : "baseline";
+  });
+
+  // Sync active comparison session if signed-in user changes
+  useEffect(() => {
+    const active = loadActiveMoodSession(userId);
+    setComparisonSession(active);
+    setScanPhase(active && !active.followUpScan ? "followup" : "baseline");
+  }, [userId]);
+
   // Training Lab UI state
   const [newSampleText, setNewSampleText] = useState("");
   const [newSampleEmotion, setNewSampleEmotion] = useState<EmotionLabel>("Calm");
   const [selectedFeatureClass, setSelectedFeatureClass] = useState<EmotionLabel>("Calm");
   const [datasetFilter, setDatasetFilter] = useState<EmotionLabel | "All">("All");
 
-  // Stop active camera stream safely
+  // Explicit user consent toggle for optional personal calibration storage
+  const handleToggleCalibrationConsent = useCallback((granted: boolean) => {
+    setPersonalCalibrationConsent(granted);
+    setCalibrationConsent(granted);
+    if (!granted) {
+      setFeedbackNotice(
+        "Personal calibration consent disabled. No new calibration records will be stored."
+      );
+    } else {
+      setFeedbackNotice(null);
+    }
+  }, []);
+
+  // Save ONLY an explicitly user-confirmed correction into the isolated personal
+  // calibration store. Never triggered by AI predictions and never retrains any
+  // shared or global model.
+  const handleSavePersonalCalibration = useCallback(
+    (biometrics: OcularBiometrics, trueEmotion: EmotionLabel) => {
+      if (!calibrationConsent) {
+        setFeedbackNotice(
+          "Please check the consent box first to store a personal calibration record."
+        );
+        return;
+      }
+      try {
+        const updatedSamples = savePersonalCalibrationSample(biometrics, trueEmotion, {
+          userConfirmed: true,
+          consentGranted: true,
+          labelSource: "user_confirmed_correction",
+        });
+        setCustomOcularSamples(updatedSamples);
+        const newest = updatedSamples[0];
+        if (newest) {
+          void saveMongoOcularCalibration(newest.id, trueEmotion, biometrics).catch(
+            () => {}
+          );
+        }
+        setFeedbackNotice(
+          `Saved your confirmed "${trueEmotion}" record to your private personal calibration store (${updatedSamples.length} total). Global/benchmark model weights were not altered.`
+        );
+      } catch (err) {
+        setFeedbackNotice(
+          err instanceof Error
+            ? err.message
+            : "Could not save personal calibration record."
+        );
+      }
+    },
+    [calibrationConsent]
+  );
+
+  const handleUndoPersonalCalibration = useCallback(() => {
+    const updated = undoLastPersonalCalibrationSample();
+    setCustomOcularSamples(updated);
+    setFeedbackNotice("Removed the most recent personal calibration record.");
+  }, []);
+
+  const handleDeletePersonalCalibration = useCallback((sampleId: string) => {
+    const updated = deletePersonalCalibrationSample(sampleId);
+    setCustomOcularSamples(updated);
+    setFeedbackNotice("Deleted the selected personal calibration record.");
+  }, []);
+
+  // Extract 478-landmark ocular biometrics from any captured image data URL (Camera or Eye tab)
+  const extractBiometricsFromDataUrl = useCallback(
+    async (dataUrl: string): Promise<{ biometrics: OcularBiometrics; eyeCrop: string | null } | null> => {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = async () => {
+          try {
+            const maxW = 512;
+            const scale = Math.min(1, maxW / Math.max(img.width, img.height));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext("2d");
+            if (!ctx) {
+              resolve(null);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const landmarker = await getImageFaceLandmarker();
+            const result = landmarker.detect(canvas);
+            const tracker = new OcularTemporalTracker();
+            const det = tracker.ingest(result, Date.now(), true);
+            if (det && det.faceDetected) {
+              const crop = cropEyeRegionBase64(canvas, det.landmarks);
+              resolve({ biometrics: det.biometrics, eyeCrop: crop });
+            } else {
+              resolve(null);
+            }
+          } catch {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = dataUrl;
+      });
+    },
+    []
+  );
+
+  // Record a completed scan into Report 1 (Baseline + Checklist) or Report 2 (Before vs After)
+  const recordScanIntoComparison = useCallback(
+    (result: MoodScanResult) => {
+      setComparisonSession((prev) => {
+        if (scanPhase === "followup" && prev) {
+          const completed = attachFollowUpToSession(prev, result);
+          saveActiveMoodSession(userId, completed);
+          saveComparisonToHistory(userId, completed);
+          return completed;
+        }
+        const baseline = createBaselineSession(result);
+        saveActiveMoodSession(userId, baseline);
+        setScanPhase("followup");
+        return baseline;
+      });
+    },
+    [scanPhase, userId]
+  );
+
+  const handleToggleChecklistItem = useCallback(
+    (itemId: string) => {
+      setComparisonSession((prev) => {
+        if (!prev) return prev;
+        const next: MoodComparisonSession = {
+          ...prev,
+          updatedAt: Date.now(),
+          checklist: prev.checklist.map((item) =>
+            item.id === itemId ? { ...item, completed: !item.completed } : item
+          ),
+        };
+        saveActiveMoodSession(userId, next);
+        return next;
+      });
+    },
+    [userId]
+  );
+
+  const handleLaunchChecklistItem = useCallback(
+    (itemId: string, targetModule: ModuleId, targetGameId?: GameId) => {
+      setComparisonSession((prev) => {
+        if (!prev) return prev;
+        const next: MoodComparisonSession = {
+          ...prev,
+          updatedAt: Date.now(),
+          checklist: prev.checklist.map((item) =>
+            item.id === itemId ? { ...item, completed: true } : item
+          ),
+        };
+        saveActiveMoodSession(userId, next);
+        return next;
+      });
+      if (targetModule === "games" && targetGameId) {
+        onLaunchGame(targetGameId);
+      } else {
+        onNavigate(targetModule);
+      }
+    },
+    [userId, onLaunchGame, onNavigate]
+  );
+
+  const handleStartFollowUpScan = useCallback(() => {
+    setScanPhase("followup");
+    setScanResult(null);
+    setCapturedPreview(null);
+    setEyeCropPreview(null);
+    setScanError(null);
+    setFeedbackNotice(null);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }, []);
+
+  const handleStartNewSession = useCallback(() => {
+    clearActiveMoodSession(userId);
+    setComparisonSession(null);
+    setScanPhase("baseline");
+    setScanResult(null);
+    setCapturedPreview(null);
+    setEyeCropPreview(null);
+    setScanError(null);
+    setFeedbackNotice(null);
+  }, [userId]);
+
+  // Stop active camera stream & eye tracking loop safely
   const stopCamera = useCallback(() => {
+    if (eyeRafRef.current !== null) {
+      cancelAnimationFrame(eyeRafRef.current);
+      eyeRafRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -199,7 +490,13 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    if (hudCanvasRef.current) {
+      const ctx = hudCanvasRef.current.getContext("2d");
+      ctx?.clearRect(0, 0, hudCanvasRef.current.width, hudCanvasRef.current.height);
+    }
     setCameraActive(false);
+    setBaselineCalibrated(false);
+    setEyeTrackingStatus("idle");
   }, []);
 
   // Stop voice recording safely
@@ -259,27 +556,171 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     };
   }, [stopCamera, stopVoiceCapture]);
 
+  // Hydrate personal eye calibration records stored in MongoDB for user inspection/deletion.
+  // Never automatically mixes personal records into or retrains any shared/benchmark model.
   useEffect(() => {
-    if (activeTab !== "camera") stopCamera();
-    if (activeTab !== "voice" && isRecordingVoice) stopVoiceCapture(false);
+    let active = true;
+    void fetchMongoOcularCalibrations()
+      .then((cloudSamples) => {
+        if (!active || cloudSamples.length === 0) return;
+        setCustomOcularSamples((local) => {
+          const seen = new Set(local.map((s) => s.id));
+          const merged = [...local];
+          for (const item of cloudSamples) {
+            if (!seen.has(item.id)) merged.push(item);
+          }
+          return merged.length === local.length ? local : merged;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "camera" && activeTab !== "eyes") stopCamera();
+    if (isRecordingVoice) stopVoiceCapture(false);
   }, [activeTab, stopCamera, stopVoiceCapture, isRecordingVoice]);
 
-  // Start webcam preview
+  // Real-time MediaPipe 478-landmark iris & periocular FACS tracker loop on Eye Scan tab
+  useEffect(() => {
+    if (activeTab !== "eyes" || !cameraActive) {
+      if (eyeRafRef.current !== null) {
+        cancelAnimationFrame(eyeRafRef.current);
+        eyeRafRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let lastInferMs = 0;
+    let lastVideoTime = -1;
+    ocularTrackerRef.current.reset();
+    lastLandmarksRef.current = null;
+    setEyeTrackingStatus("loading");
+
+    const startTrackingLoop = async () => {
+      try {
+        const landmarker = await getVideoFaceLandmarker();
+        if (cancelled) return;
+
+        const tick = (nowMs: number) => {
+          if (cancelled) return;
+          const video = videoRef.current;
+          const hud = hudCanvasRef.current;
+
+          if (
+            video &&
+            video.readyState >= 2 &&
+            video.videoWidth > 0 &&
+            nowMs - lastInferMs >= 75 &&
+            video.currentTime !== lastVideoTime
+          ) {
+            lastInferMs = nowMs;
+            lastVideoTime = video.currentTime;
+
+            if (hud && (hud.width !== video.videoWidth || hud.height !== video.videoHeight)) {
+              hud.width = video.videoWidth;
+              hud.height = video.videoHeight;
+            }
+
+            try {
+              const result = landmarker.detectForVideo(video, nowMs);
+              const detection = ocularTrackerRef.current.ingest(result, Date.now());
+              if (detection && detection.faceDetected) {
+                lastLandmarksRef.current = detection.landmarks;
+                setLiveOcular(detection.biometrics);
+                setEyeTrackingStatus("tracking");
+                if (hud) {
+                  drawOcularHudOverlay(
+                    hud,
+                    detection.landmarks,
+                    detection.biometrics,
+                    mirrorCamera
+                  );
+                }
+              } else {
+                setEyeTrackingStatus("no_face");
+                if (hud) {
+                  const ctx = hud.getContext("2d");
+                  ctx?.clearRect(0, 0, hud.width, hud.height);
+                }
+              }
+            } catch {
+              // Ignore single transient frame error
+            }
+          }
+
+          eyeRafRef.current = requestAnimationFrame(tick);
+        };
+
+        eyeRafRef.current = requestAnimationFrame(tick);
+      } catch (err) {
+        if (!cancelled) {
+          setEyeTrackingStatus("fallback");
+          setEyeTrackerNotice(
+            err instanceof Error
+              ? `On-device 478-landmark tracker fell back to Gemini Vision (${err.message.slice(0, 90)}). You can still lock a frame and run Vision + RAG Fusion.`
+              : "On-device landmark tracker switched to Gemini Vision mode. Click Run Vision + RAG Fusion after capturing."
+          );
+        }
+      }
+    };
+
+    setEyeTrackerNotice(null);
+    void startTrackingLoop();
+
+    return () => {
+      cancelled = true;
+      if (eyeRafRef.current !== null) {
+        cancelAnimationFrame(eyeRafRef.current);
+        eyeRafRef.current = null;
+      }
+    };
+  }, [activeTab, cameraActive, mirrorCamera]);
+
+  // Start webcam preview with resilient fallback constraints for desktop, mobile, and iframe hosts
   const handleStartCamera = async () => {
     setCameraError(null);
     setScanError(null);
     setCapturedPreview(null);
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError(
-        "Live camera access is unavailable in this browser. Use Upload Photo below to scan an image."
+        "Live camera access requires a secure browser context (HTTPS) with camera support. You can still upload an eye/face photo, use the Text Scan tab, or try the synthetic feature presets below."
       );
       return;
     }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+
+    const attemptConstraints: MediaStreamConstraints[] = [
+      {
+        video: {
+          facingMode: { ideal: "user" },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
         audio: false,
-      });
+      },
+      { video: true, audio: false },
+    ];
+
+    let stream: MediaStream | null = null;
+    let lastError: unknown = null;
+
+    for (const constraints of attemptConstraints) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err) {
+        lastError = err;
+        const name = err instanceof DOMException ? err.name : "";
+        if (name === "NotAllowedError" || name === "SecurityError") {
+          break;
+        }
+      }
+    }
+
+    if (stream) {
       streamRef.current = stream;
       setCameraActive(true);
       window.setTimeout(() => {
@@ -288,9 +729,25 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
           void videoRef.current.play().catch(() => {});
         }
       }, 30);
-    } catch {
+      return;
+    }
+
+    const errName = lastError instanceof DOMException ? lastError.name : "";
+    if (errName === "NotAllowedError" || errName === "SecurityError") {
       setCameraError(
-        "Camera permission was denied or no camera was detected. You can still upload a photo below."
+        "Camera permission is blocked by your browser or preview frame. Click the camera/lock icon in your browser address bar to allow Camera access (or reload after granting permission), or upload an eye/face photo below."
+      );
+    } else if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+      setCameraError(
+        "No webcam hardware was detected on this device. You can upload an eye/face photo or try the Ocular Benchmark presets below."
+      );
+    } else if (errName === "NotReadableError" || errName === "TrackStartError") {
+      setCameraError(
+        "Your camera appears to be in use by another app or tab. Close the other app and click Start Live Eye Tracker again, or upload a photo below."
+      );
+    } else {
+      setCameraError(
+        "Could not start live camera right now. You can retry, upload an eye/face photo, or test the Ocular Benchmark presets below."
       );
     }
   };
@@ -316,18 +773,21 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     return canvas.toDataURL("image/jpeg", 0.84);
   };
 
-  // Handle photo file upload and downscale cleanly to <=512px JPEG
+  // Handle photo file upload, downscale cleanly to 512px canvas, and extract ocular landmarks.
+  // Never automatically labels or retrains any model from predictions.
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setCameraError(null);
     setScanError(null);
+    setEyeTrackerNotice(null);
+    setEyeCropPreview(null);
     stopCamera();
 
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
-      img.onload = () => {
+      img.onload = async () => {
         const maxW = 512;
         const scale = Math.min(1, maxW / Math.max(img.width, img.height));
         const w = Math.max(1, Math.round(img.width * scale));
@@ -338,9 +798,47 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.84);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
         setCapturedPreview(dataUrl);
         setCapturedMime("image/jpeg");
+
+        if (activeTab === "eyes" || activeTab === "camera") {
+          setEyeTrackingStatus("loading");
+          try {
+            const landmarker = await getImageFaceLandmarker();
+            const result = landmarker.detect(canvas);
+            const tracker = new OcularTemporalTracker();
+            const det = tracker.ingest(result, Date.now(), true);
+            if (det && det.faceDetected) {
+              lastLandmarksRef.current = det.landmarks;
+              setLiveOcular(det.biometrics);
+              const crop = cropEyeRegionBase64(canvas, det.landmarks);
+              if (crop) setEyeCropPreview(crop);
+              setEyeTrackingStatus("tracking");
+              const scanOut = buildLocalOcularScanResult(ocularModel, det.biometrics);
+              setScanResult(scanOut);
+              recordScanIntoComparison(scanOut);
+            } else {
+              setLiveOcular(null);
+              setEyeTrackingStatus("no_face");
+              if (activeTab === "eyes") {
+                setEyeTrackerNotice(
+                  "No frontal eye landmarks detected. Click 'Run Vision + RAG Fusion' below to analyze this photo directly with Gemini Vision."
+                );
+              }
+            }
+          } catch (err) {
+            setLiveOcular(null);
+            setEyeTrackingStatus("fallback");
+            if (activeTab === "eyes") {
+              setEyeTrackerNotice(
+                err instanceof Error
+                  ? `On-device landmark engine unavailable (${err.message.slice(0, 80)}). Click 'Run Vision + RAG Fusion' to analyze with Gemini Vision.`
+                  : "Click 'Run Vision + RAG Fusion' below to analyze this photo with Gemini Vision."
+              );
+            }
+          }
+        }
       };
       img.src = String(reader.result || "");
     };
@@ -499,10 +997,29 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     }
   };
 
-  // Run Local Trained ML Model immediately
-  const handleRunLocalScan = (modality: "camera" | "voice" | "text") => {
+  // Run Local Trained ML / Deep Ocular MLP immediately on-device
+  const handleRunLocalScan = (modality: "eyes" | "camera" | "voice" | "text") => {
     setScanError(null);
     setFeedbackNotice(null);
+
+    if (modality === "eyes") {
+      const consensusOcular = ocularTrackerRef.current.getTemporalConsensus() || liveOcular;
+      if (!consensusOcular) {
+        setScanError(
+          capturedPreview
+            ? "On-device eye landmarks were not locked on this photo. Click 'Run Vision + RAG Fusion' instead to analyze the uploaded image with Gemini Vision."
+            : "Start the Eye Camera or upload a clear face photo first so the neural tracker can extract your 14 eye biomarkers."
+        );
+        return;
+      }
+      setLiveOcular(consensusOcular);
+      const finalLocal = buildLocalOcularScanResult(ocularModel, consensusOcular);
+      setScanResult(finalLocal);
+      recordScanIntoComparison(finalLocal);
+      setSavedNotice(false);
+      return;
+    }
+
     const combinedText =
       modality === "voice"
         ? [voiceTranscript, reflectionText].filter(Boolean).join(" ").trim()
@@ -519,16 +1036,33 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
       modality,
     });
     setScanResult(result);
+    recordScanIntoComparison(result);
     setSavedNotice(false);
   };
 
-  // Run Full Multimodal AI + Trained ML Fusion via /api/mood-scan
-  const handleRunDeepScan = async (modality: "camera" | "voice" | "text") => {
+  // Run Full Multimodal AI + Deep Neural Fusion via /api/mood-scan
+  const handleRunDeepScan = async (modality: "eyes" | "camera" | "voice" | "text") => {
     setScanError(null);
     setFeedbackNotice(null);
 
     let imageDataUrl = capturedPreview;
-    if (modality === "camera" && !imageDataUrl && cameraActive) {
+    let eyeCropUrl = eyeCropPreview;
+    const stableOcular =
+      modality === "eyes"
+        ? ocularTrackerRef.current.getTemporalConsensus() || liveOcular
+        : null;
+
+    if ((modality === "camera" || modality === "eyes") && !imageDataUrl && cameraActive) {
+      if (modality === "eyes" && videoRef.current && lastLandmarksRef.current) {
+        const freshCrop = cropEyeRegionBase64(videoRef.current, lastLandmarksRef.current);
+        if (freshCrop) {
+          eyeCropUrl = freshCrop;
+          setEyeCropPreview(freshCrop);
+        }
+      }
+      if (stableOcular) {
+        setLiveOcular(stableOcular);
+      }
       imageDataUrl = captureFrameFromVideo();
       if (imageDataUrl) {
         setCapturedPreview(imageDataUrl);
@@ -542,6 +1076,12 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
         ? [voiceTranscript, reflectionText].filter(Boolean).join(" ").trim()
         : reflectionText.trim();
 
+    if (modality === "eyes" && !imageDataUrl && !stableOcular) {
+      setScanError(
+        "Start the Eye Camera or upload a photo first so Moodverse can analyze your eyes."
+      );
+      return;
+    }
     if (modality === "camera" && !imageDataUrl && !combinedText) {
       setScanError("Start the camera or upload a photo first to run a facial mood scan.");
       return;
@@ -557,12 +1097,19 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
 
     setIsScanning(true);
     try {
-      // Compute local trained ensemble prior first
-      const localPrior = runTrainedMoodInference({
-        text: combinedText,
-        prosody: modality === "voice" ? voiceProsody ?? undefined : undefined,
-        modality,
-      });
+      // Compute local trained neural prior + Affective Vector RAG references first
+      const localPrior =
+        modality === "eyes" && stableOcular
+          ? buildLocalOcularScanResult(ocularModel, stableOcular)
+          : runTrainedMoodInference({
+              text: combinedText,
+              prosody: modality === "voice" ? voiceProsody ?? undefined : undefined,
+              modality: modality === "eyes" ? "camera" : modality,
+            });
+      const ragMatches =
+        modality === "eyes" && stableOcular
+          ? retrieveAffectiveRagEvidence(ocularModel, stableOcular, 3)
+          : [];
 
       const res = await authorizedFetch("/api/mood-scan", {
         method: "POST",
@@ -570,9 +1117,16 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
         body: JSON.stringify({
           modality,
           text: combinedText,
-          imageBase64: modality === "camera" ? imageDataUrl ?? undefined : undefined,
-          imageMimeType: modality === "camera" ? capturedMime : undefined,
+          imageBase64:
+            modality === "camera" || modality === "eyes"
+              ? imageDataUrl ?? undefined
+              : undefined,
+          eyeCropBase64: modality === "eyes" ? eyeCropUrl ?? undefined : undefined,
+          imageMimeType:
+            modality === "camera" || modality === "eyes" ? capturedMime : undefined,
           prosody: modality === "voice" ? voiceProsody ?? undefined : undefined,
+          ocularBiometrics: modality === "eyes" ? stableOcular ?? undefined : undefined,
+          ragEvidence: ragMatches.length > 0 ? ragMatches : undefined,
           localScores: localPrior.scores,
         }),
       });
@@ -584,24 +1138,68 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
         );
       }
 
-      setScanResult({
-        primaryEmotion: data.primaryEmotion || localPrior.primaryEmotion,
-        scores: Array.isArray(data.scores) && data.scores.length > 0 ? data.scores : localPrior.scores,
+      let extractedOcular = stableOcular || liveOcular;
+      if ((modality === "camera" || modality === "eyes") && imageDataUrl && !extractedOcular) {
+        const parsedImg = await extractBiometricsFromDataUrl(imageDataUrl);
+        if (parsedImg) {
+          extractedOcular = parsedImg.biometrics;
+          setLiveOcular(parsedImg.biometrics);
+          if (parsedImg.eyeCrop && !eyeCropUrl) {
+            eyeCropUrl = parsedImg.eyeCrop;
+            setEyeCropPreview(parsedImg.eyeCrop);
+          }
+        }
+      }
+
+      const verifiedEmotion = data.primaryEmotion || localPrior.primaryEmotion;
+
+      const finalScan: MoodScanResult = {
+        primaryEmotion: verifiedEmotion,
+        scores:
+          Array.isArray(data.scores) && data.scores.length > 0
+            ? data.scores
+            : localPrior.scores,
         affect: data.affect || localPrior.affect,
         detectedSignals:
           Array.isArray(data.detectedSignals) && data.detectedSignals.length > 0
             ? data.detectedSignals
             : localPrior.detectedSignals,
-        actionUnits: Array.isArray(data.actionUnits) ? data.actionUnits : [],
+        actionUnits:
+          Array.isArray(data.actionUnits) && data.actionUnits.length > 0
+            ? data.actionUnits
+            : localPrior.actionUnits,
         clinicalInsight: data.clinicalInsight || localPrior.clinicalInsight,
         recommendedModule: data.recommendedModule || localPrior.recommendedModule,
         recommendedTitle: data.recommendedTitle || localPrior.recommendedTitle,
         recommendedReason: data.recommendedReason || localPrior.recommendedReason,
         recommendedGameId: data.recommendedGameId || localPrior.recommendedGameId,
-        engineUsed: "Multimodal AI + Trained ML",
+        ...(Array.isArray(data.recommendedChecklist) && data.recommendedChecklist.length > 0
+          ? { recommendedChecklist: data.recommendedChecklist }
+          : {}),
+        engineUsed:
+          modality === "eyes"
+            ? "Hybrid ResMLP + Vector RAG + Gemini Vision"
+            : "Multimodal AI + Trained ML",
         modalityUsed: modality,
+        ocularBiometrics: extractedOcular ?? undefined,
+        ragEvidence:
+          Array.isArray(data.ragEvidence) && data.ragEvidence.length > 0
+            ? data.ragEvidence
+            : localPrior.ragEvidence,
+        experimentalStatus:
+          modality === "eyes" && !isOcularModelValidated
+            ? "experimental_unvalidated"
+            : undefined,
+        modelValidationNotice:
+          modality === "eyes" && !isOcularModelValidated
+            ? EXPERIMENTAL_OCULAR_SCAN_NOTICE
+            : undefined,
+        scoreSemantics: "relative_model_score",
         timestamp: Date.now(),
-      });
+      };
+
+      setScanResult(finalScan);
+      recordScanIntoComparison(finalScan);
       setSavedNotice(false);
     } catch (err: unknown) {
       setScanError(
@@ -642,12 +1240,27 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     };
 
     onSaveMood(entry);
+    void saveMongoOcularScan(scanResult).catch(() => {});
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 3200);
   };
 
-  // Interactive online fine-tuning ("Teach / Correct Model")
+  // Explicit user correction handler:
+  // - For eyes/camera: requires explicit consent and saves ONLY to isolated personal calibration
+  // - For text/voice: preserves manual text corpus fine-tuning
   const handleTeachModel = (trueEmotion: EmotionLabel) => {
+    const ocularSource = scanResult?.ocularBiometrics || liveOcular;
+    if (
+      (activeTab === "eyes" ||
+        activeTab === "camera" ||
+        scanResult?.modalityUsed === "eyes" ||
+        scanResult?.modalityUsed === "camera") &&
+      ocularSource
+    ) {
+      handleSavePersonalCalibration(ocularSource, trueEmotion);
+      return;
+    }
+
     const sampleText =
       reflectionText.trim() ||
       voiceTranscript.trim() ||
@@ -666,7 +1279,10 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     const refreshed = runTrainedMoodInference({
       text: sampleText,
       prosody: voiceProsody ?? undefined,
-      modality: scanResult?.modalityUsed || "text",
+      modality:
+        scanResult?.modalityUsed && scanResult.modalityUsed !== "eyes"
+          ? scanResult.modalityUsed
+          : "text",
     });
     setScanResult((prev) =>
       prev
@@ -688,7 +1304,18 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     return runTrainedMoodInference({ text: reflectionText, modality: "text" });
   }, [activeTab, reflectionText, report.trainedAt]);
 
-  // Manual full model retrain inside Training Lab
+  // Live instant Deep Ocular MLP preview while eyes are tracked
+  const liveOcularPreview = useMemo(() => {
+    if (activeTab !== "eyes" || !liveOcular) return null;
+    return buildLocalOcularScanResult(ocularModel, liveOcular);
+  }, [activeTab, liveOcular, ocularModel]);
+
+  const liveOcularHeadline = useMemo(() => {
+    if (!liveOcular) return null;
+    return predictOcularScores(ocularModel, liveOcular);
+  }, [liveOcular, ocularModel]);
+
+  // Manual full Text model retrain inside Training Lab
   const handleRetrainModel = (nextConfig?: ModelTrainingConfig) => {
     const cfg = nextConfig || trainConfig;
     setIsTraining(true);
@@ -697,6 +1324,26 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
       setReport(nextReport);
       setIsTraining(false);
     }, 60);
+  };
+
+  // Manual synthetic ocular benchmark experiment run inside Training Lab
+  // Strictly isolated from personal calibration records and never promoted to production
+  const handleRetrainOcularModel = (nextConfig?: OcularTrainingConfig) => {
+    const cfg = nextConfig || ocularConfig;
+    setIsTrainingOcular(true);
+    window.setTimeout(() => {
+      const trained = trainSyntheticOcularExperiment(cfg);
+      setOcularModel(trained);
+      setExperimentalSyntheticOcularModel(trained);
+      setIsTrainingOcular(false);
+    }, 60);
+  };
+
+  const handleClearOcularCalibration = () => {
+    clearPersonalCalibrationSamples();
+    void clearMongoOcularCalibrations().catch(() => {});
+    setCustomOcularSamples([]);
+    setFeedbackNotice("Cleared all personal calibration records.");
   };
 
   const handleAddDatasetSample = (e: React.FormEvent) => {
@@ -746,7 +1393,7 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     return { lossPts, accPts, maxLoss };
   }, [report.lossHistory]);
 
-  const displayedResult = scanResult || liveTextPreview;
+  const displayedResult = scanResult || liveOcularPreview || liveTextPreview;
 
   const filteredCorpus = useMemo(() => {
     const merged = [...customSamples, ...GOEMOTIONS_WELLNESS_CORPUS];
@@ -771,20 +1418,21 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
             />
           </div>
           <div>
-            <p className="text-xs font-medium text-indigo-700 dark:text-indigo-300">
-              Multimodal Affective AI · Trained on {report.totalSamples} Samples · {report.valAccuracy}% Validation Accuracy
+            <p className="text-xs font-medium text-indigo-700 dark:text-indigo-300 font-mono tabular-nums">
+              {isOcularModelValidated
+                ? `Validated Ocular Model · ${ocularModel.report.modelVersion}`
+                : "Experimental Ocular Feature Extraction · Text Scan & Self-Check-In Available"}
             </p>
             <h1 className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
               Mood Scanner
             </h1>
-            <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-              Analyze facial micro-expressions, vocal prosody, or written thoughts using our
-              trained multi-dataset affective model and multimodal AI fusion.
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+              Complete visual or text assessment with separate full-face and eye-region analysis, build a personalized wellness plan, and compare before vs. after.
             </p>
           </div>
         </div>
 
-        {/* Segmented Modality Switcher */}
+        {/* Segmented Modality Switcher (Voice emotion scanning intentionally postponed; Voice Companion remains in Voice tab) */}
         <div
           role="tablist"
           aria-label="Mood Scanner modes"
@@ -792,9 +1440,9 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
         >
           {(
             [
-              { id: "camera", label: "Camera Scan", icon: Camera },
-              { id: "voice", label: "Voice Tone", icon: Mic },
+              { id: "assessment", label: "Assessment Flow", icon: ScanFace },
               { id: "text", label: "Text Scan", icon: FileText },
+              { id: "eyes", label: "Ocular Lab", icon: Eye },
               { id: "lab", label: "Training Lab", icon: Cpu },
             ] as const
           ).map((tab) => {
@@ -809,6 +1457,7 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                 onClick={() => {
                   setActiveTab(tab.id);
                   setScanError(null);
+                  setFeedbackNotice(null);
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[44px] ${
                   active
@@ -824,34 +1473,106 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
         </div>
       </div>
 
-      {/* ===================== SCANNER MODES (CAMERA / VOICE / TEXT) ===================== */}
-      {activeTab !== "lab" ? (
+      {/* Active 2-Report Session Phase Bar (for legacy Ocular Lab / Text Scan) */}
+      {activeTab !== "lab" && activeTab !== "assessment" && comparisonSession && !comparisonSession.followUpScan && (
+        <div className="rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-700 dark:text-slate-200">
+            <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+              Scan 2 Ready
+            </span>
+            <span className="mx-2 text-slate-400">·</span>
+            Baseline recorded as{" "}
+            <strong className="font-semibold">
+              {comparisonSession.baselineScan.primaryEmotion}
+            </strong>{" "}
+            ({comparisonSession.checklist.filter((c) => c.completed).length}/
+            {comparisonSession.checklist.length} checklist steps done). Your next scan will
+            generate your Before vs. After report.
+          </div>
+          <button
+            type="button"
+            onClick={handleStartNewSession}
+            className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+          >
+            Start Over
+          </button>
+        </div>
+      )}
+
+      {/* ===================== UNIFIED ASSESSMENT WORKFLOW (PHASES 2-6) ===================== */}
+      {activeTab === "assessment" ? (
+        <UnifiedAssessmentWorkflow
+          userId={userId}
+          experimentalOcularModel={ocularModel}
+          onNavigate={onNavigate}
+          onLaunchGame={onLaunchGame}
+          onSaveMood={onSaveMood}
+          onPersistSession={onPersistAssessmentSession}
+        />
+      ) : activeTab !== "lab" ? (
+        <div className="space-y-6">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
           {/* Left 7 Cols: Active Capture Stage */}
           <div className="glass-panel rounded-2xl p-5 sm:p-6 lg:col-span-7 flex flex-col justify-between gap-5">
-            {activeTab === "camera" && (
+            {(activeTab === "eyes" || activeTab === "camera") && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                      Facial Expression &amp; Micro-Cue Scanner
+                      {activeTab === "eyes"
+                        ? "Periocular Feature Extraction & Experimental Scanner"
+                        : "Facial Expression & Micro-Cue Scanner"}
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      FACS Action Unit detection · Frames are analyzed privately and never stored
+                      {activeTab === "eyes"
+                        ? "MediaPipe 478-landmark & 52 ARKit blendshape extraction · Experimental synthetic-benchmark scoring (not real-world validated)"
+                        : "FACS Action Unit detection · Frames are analyzed privately and never stored"}
                     </p>
                   </div>
                   {cameraActive && (
                     <button
                       type="button"
                       onClick={() => setMirrorCamera((m) => !m)}
-                      className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer min-h-[36px]"
                     >
                       {mirrorCamera ? "Mirrored" : "Unmirrored"}
                     </button>
                   )}
                 </div>
 
-                {/* Camera / Captured Photo Viewport */}
+                {activeTab === "eyes" && !isOcularModelValidated && (
+                  <div className="rounded-xl border border-amber-200/90 dark:border-amber-800/70 bg-amber-50/75 dark:bg-amber-950/35 px-3.5 py-3 text-xs text-amber-950 dark:text-amber-100 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+                      <p className="leading-relaxed">
+                        <strong className="font-semibold">Experimental ocular mode:</strong>{" "}
+                        On-device 478-landmark eye feature extraction is active, but no
+                        independently validated real-world ocular emotion classifier is currently
+                        loaded. Scores shown here are exploratory relative model scores from a
+                        synthetic feature benchmark. For grounded check-ins, use Text Scan or
+                        Self-Reported Mood Check-In.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pl-6">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("text")}
+                        className="rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 cursor-pointer"
+                      >
+                        Switch to Text Scan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate("checkin")}
+                        className="rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 cursor-pointer"
+                      >
+                        Open Self-Reported Check-In
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Camera / Live Ocular HUD / Captured Photo Viewport */}
                 <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-950 flex items-center justify-center">
                   {cameraActive ? (
                     <>
@@ -864,35 +1585,67 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                           mirrorCamera ? "-scale-x-100" : ""
                         }`}
                       />
-                      {/* Subtle alignment reticle */}
-                      <svg
-                        viewBox="0 0 400 300"
-                        className="pointer-events-none absolute inset-0 h-full w-full"
-                        aria-hidden="true"
-                      >
-                        <ellipse
-                          cx="200"
-                          cy="145"
-                          rx="82"
-                          ry="104"
-                          fill="none"
-                          stroke="rgba(255,255,255,0.65)"
-                          strokeWidth="1.5"
-                          strokeDasharray="6 6"
-                        />
-                        <path
-                          d="M 110 48 L 110 34 L 126 34 M 290 48 L 290 34 L 274 34 M 110 242 L 110 256 L 126 256 M 290 242 L 290 256 L 274 256"
-                          fill="none"
-                          stroke="rgba(165,180,252,0.9)"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                        />
-                      </svg>
+                      {activeTab === "eyes" ? (
+                        <>
+                          <canvas
+                            ref={hudCanvasRef}
+                            className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                            aria-hidden="true"
+                          />
+                          {/* Clean top HUD status strip */}
+                          <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-center justify-between gap-2 text-[11px] font-mono">
+                            <span className="rounded-md bg-slate-950/75 px-2.5 py-1 text-cyan-300 backdrop-blur-xs">
+                              {eyeTrackingStatus === "tracking"
+                                ? "IRIS & FACS LOCKED"
+                                : eyeTrackingStatus === "loading"
+                                  ? "INITIALIZING NEURAL EYE TRACKER..."
+                                  : eyeTrackingStatus === "no_face"
+                                    ? "CENTER YOUR EYES IN FRAME"
+                                    : "GEMINI OCULAR VISION READY"}
+                            </span>
+                            {liveOcularHeadline && eyeTrackingStatus === "tracking" && (
+                              <span className="rounded-md bg-slate-950/80 px-2.5 py-1 text-white backdrop-blur-xs tabular-nums">
+                                {isOcularModelValidated ? "MODEL SCORE:" : "EXPERIMENTAL SCORE:"}{" "}
+                                {liveOcularHeadline.primaryEmotion.toUpperCase()}{" "}
+                                {liveOcularHeadline.scores[0]?.confidence}/100
+                              </span>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <svg
+                          viewBox="0 0 400 300"
+                          className="pointer-events-none absolute inset-0 h-full w-full"
+                          aria-hidden="true"
+                        >
+                          <ellipse
+                            cx="200"
+                            cy="145"
+                            rx="82"
+                            ry="104"
+                            fill="none"
+                            stroke="rgba(255,255,255,0.65)"
+                            strokeWidth="1.5"
+                            strokeDasharray="6 6"
+                          />
+                          <path
+                            d="M 110 48 L 110 34 L 126 34 M 290 48 L 290 34 L 274 34 M 110 242 L 110 256 L 126 256 M 290 242 L 290 256 L 274 256"
+                            fill="none"
+                            stroke="rgba(165,180,252,0.9)"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      )}
                     </>
                   ) : capturedPreview ? (
                     <img
                       src={capturedPreview}
-                      alt="Captured expression snapshot"
+                      alt={
+                        activeTab === "eyes"
+                          ? "Captured ocular analysis frame"
+                          : "Captured expression snapshot"
+                      }
                       width={640}
                       height={480}
                       decoding="async"
@@ -900,21 +1653,117 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                     />
                   ) : (
                     <div className="flex flex-col items-center justify-center px-6 text-center space-y-3">
-                      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-300 border border-indigo-400/25">
-                        <ScanFace className="h-7 w-7" />
+                      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-500/15 text-cyan-300 border border-cyan-400/25">
+                        {activeTab === "eyes" ? (
+                          <Eye className="h-7 w-7" />
+                        ) : (
+                          <ScanFace className="h-7 w-7" />
+                        )}
                       </div>
                       <div className="space-y-1 max-w-sm">
                         <p className="text-sm font-semibold text-white">
-                          Ready for a quick expression check
+                          {activeTab === "eyes"
+                            ? "Start live periocular feature extraction (Experimental)"
+                            : "Ready for a quick expression check"}
                         </p>
                         <p className="text-xs text-slate-400 leading-relaxed">
-                          Turn on your front camera or upload a photo. Moodverse reads subtle
-                          FACS brow, eye, and mouth cues alongside your optional reflection.
+                          {activeTab === "eyes"
+                            ? "Extracts 478 eye, iris, and brow landmarks in real time to measure eye aspect ratio, blink rate, brow tension, and gaze stability. Emotion scores are experimental until validated on real human data."
+                            : "Turn on your front camera or upload a photo. Moodverse reads subtle FACS brow, eye, and mouth cues alongside your optional reflection."}
                         </p>
                       </div>
                     </div>
                   )}
                 </div>
+
+                {/* Live 14-Biomarker Ocular Readout Strip (Eye Scan mode) */}
+                {activeTab === "eyes" && liveOcular && (
+                  <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/75 dark:bg-slate-900/75 p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-800 dark:text-slate-100">
+                        Live Ocular &amp; FACS Biomarkers (24-Dim Neural + RAG Input)
+                        {liveOcular.baselineCalibrated ? " · Baseline Calibrated" : ""}
+                      </span>
+                      <span className="font-mono tabular-nums text-[11px] text-cyan-700 dark:text-cyan-300">
+                        EAR {((liveOcular.earLeft + liveOcular.earRight) / 2).toFixed(2)} ·{" "}
+                        {Math.round(liveOcular.blinkRatePerMin)} blinks/min · Gaze{" "}
+                        {Math.round(liveOcular.gazeStability * 100)}%
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                      {[
+                        {
+                          label: "AU6 Duchenne",
+                          val: Math.round(liveOcular.cheekSquint * 100),
+                          tone: "text-emerald-700 dark:text-emerald-300",
+                        },
+                        {
+                          label: "AU12 Smile",
+                          val: Math.round((liveOcular.smileIntensity ?? 0) * 100),
+                          tone: "text-teal-700 dark:text-teal-300",
+                        },
+                        {
+                          label: "AU4 Furrow",
+                          val: Math.round(liveOcular.browDown * 100),
+                          tone: "text-amber-700 dark:text-amber-300",
+                        },
+                        {
+                          label: "AU5 Wide-Eye",
+                          val: Math.round(liveOcular.eyeWide * 100),
+                          tone: "text-rose-700 dark:text-rose-300",
+                        },
+                        {
+                          label: "AU1 Inner Brow",
+                          val: Math.round(liveOcular.browInnerUp * 100),
+                          tone: "text-indigo-700 dark:text-indigo-300",
+                        },
+                        {
+                          label: "AU43 Ptosis",
+                          val: Math.round(liveOcular.eyelidPtosis * 100),
+                          tone: "text-slate-700 dark:text-slate-300",
+                        },
+                        {
+                          label: "AU15/23 Tension",
+                          val: Math.round((liveOcular.frownTension ?? 0) * 100),
+                          tone: "text-orange-700 dark:text-orange-300",
+                        },
+                        {
+                          label: "Downward Gaze",
+                          val: Math.round(liveOcular.gazeDownward * 100),
+                          tone: "text-sky-700 dark:text-sky-300",
+                        },
+                      ].map((m) => (
+                        <div
+                          key={m.label}
+                          className="flex items-center justify-between rounded-lg bg-slate-50/90 dark:bg-slate-800/80 px-2.5 py-1.5"
+                        >
+                          <span className="text-slate-500 dark:text-slate-400 truncate">
+                            {m.label}
+                          </span>
+                          <span className={`font-mono font-semibold tabular-nums ${m.tone}`}>
+                            {m.val}%
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {eyeCropPreview && (
+                      <div className="flex items-center gap-3 border-t border-slate-200/70 dark:border-slate-800 pt-2.5">
+                        <img
+                          src={eyeCropPreview}
+                          alt="Extracted periocular macro eye band"
+                          width={160}
+                          height={56}
+                          className="h-12 w-36 rounded-lg object-cover border border-cyan-500/40 shrink-0"
+                        />
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                          Macro periocular eye band extracted automatically for high-detail
+                          micro-expression fusion.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {cameraError && (
                   <div className="flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
@@ -923,34 +1772,110 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                   </div>
                 )}
 
-                {/* Camera Action Controls */}
+                {activeTab === "eyes" && eyeTrackerNotice && (
+                  <div className="flex items-start gap-2 rounded-xl border border-cyan-200 dark:border-cyan-800/70 bg-cyan-50/80 dark:bg-cyan-950/40 px-3.5 py-2.5 text-xs text-cyan-900 dark:text-cyan-200">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-cyan-600 dark:text-cyan-400" />
+                    <span>{eyeTrackerNotice}</span>
+                  </div>
+                )}
+
+                {/* Camera / Eye Scan Action Controls */}
                 <div className="flex flex-wrap items-center gap-2.5">
                   {!cameraActive ? (
                     <button
                       type="button"
-                      onClick={() => void handleStartCamera()}
+                      onClick={() => {
+                        setEyeCropPreview(null);
+                        setLiveOcular(null);
+                        setScanResult(null);
+                        void handleStartCamera();
+                      }}
                       className="inline-flex items-center gap-2 rounded-xl bg-slate-900 dark:bg-white px-4 py-2.5 text-xs font-semibold text-white dark:text-slate-900 hover:opacity-90 transition-opacity cursor-pointer min-h-[44px]"
                     >
-                      <Camera className="h-4 w-4" />
-                      {capturedPreview ? "Retake with Camera" : "Start Camera"}
+                      {activeTab === "eyes" ? (
+                        <Eye className="h-4 w-4" />
+                      ) : (
+                        <Camera className="h-4 w-4" />
+                      )}
+                      {activeTab === "eyes"
+                        ? capturedPreview
+                          ? "Restart Live Eye Tracker"
+                          : "Start Live Eye Tracker"
+                        : capturedPreview
+                          ? "Retake with Camera"
+                          : "Start Camera"}
                     </button>
                   ) : (
                     <>
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
+                          let lockedBiometrics: OcularBiometrics | null = null;
+                          if (
+                            activeTab === "eyes" &&
+                            videoRef.current &&
+                            lastLandmarksRef.current
+                          ) {
+                            const crop = cropEyeRegionBase64(
+                              videoRef.current,
+                              lastLandmarksRef.current
+                            );
+                            if (crop) setEyeCropPreview(crop);
+                            const consensus = ocularTrackerRef.current.getTemporalConsensus();
+                            if (consensus) {
+                              setLiveOcular(consensus);
+                              lockedBiometrics = consensus;
+                            }
+                          }
                           const frame = captureFrameFromVideo();
                           if (frame) {
                             setCapturedPreview(frame);
                             setCapturedMime("image/jpeg");
                             stopCamera();
+                            if (!lockedBiometrics) {
+                              const parsed = await extractBiometricsFromDataUrl(frame);
+                              if (parsed) {
+                                lockedBiometrics = parsed.biometrics;
+                                setLiveOcular(parsed.biometrics);
+                                if (parsed.eyeCrop) setEyeCropPreview(parsed.eyeCrop);
+                              }
+                            }
+                            if (lockedBiometrics) {
+                              const scanOut = buildLocalOcularScanResult(
+                                ocularModel,
+                                lockedBiometrics
+                              );
+                              setScanResult(scanOut);
+                              recordScanIntoComparison(scanOut);
+                            }
                           }
                         }}
                         className="inline-flex items-center gap-2 rounded-xl bg-slate-900 dark:bg-white px-4 py-2.5 text-xs font-semibold text-white dark:text-slate-900 hover:opacity-90 cursor-pointer min-h-[44px]"
                       >
                         <Camera className="h-4 w-4" />
-                        Capture Snapshot
+                        {activeTab === "eyes" ? "Lock Eye Frame" : "Capture Snapshot"}
                       </button>
+                      {activeTab === "eyes" && eyeTrackingStatus === "tracking" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (baselineCalibrated) {
+                              ocularTrackerRef.current.clearNeutralBaseline();
+                              setBaselineCalibrated(false);
+                            } else if (ocularTrackerRef.current.captureNeutralBaseline()) {
+                              setBaselineCalibrated(true);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold cursor-pointer min-h-[44px] ${
+                            baselineCalibrated
+                              ? "border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200"
+                              : "border-cyan-200 dark:border-cyan-800 bg-cyan-50/70 dark:bg-cyan-950/40 text-cyan-800 dark:text-cyan-200 hover:border-cyan-400"
+                          }`}
+                        >
+                          <Crosshair className="h-3.5 w-3.5" />
+                          {baselineCalibrated ? "Baseline Locked · Reset" : "Calibrate Neutral Face"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={stopCamera}
@@ -975,13 +1900,18 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-300 dark:hover:border-indigo-500 cursor-pointer min-h-[44px]"
                   >
                     <Upload className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                    Upload Photo
+                    {activeTab === "eyes" ? "Upload Eye/Face Photo" : "Upload Photo"}
                   </button>
 
-                  {capturedPreview && (
+                  {(capturedPreview || liveOcular) && (
                     <button
                       type="button"
-                      onClick={() => setCapturedPreview(null)}
+                      onClick={() => {
+                        setCapturedPreview(null);
+                        setEyeCropPreview(null);
+                        setLiveOcular(null);
+                        setScanResult(null);
+                      }}
                       className="inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer min-h-[44px]"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
@@ -989,6 +1919,33 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                     </button>
                   )}
                 </div>
+
+                {/* Quick Ocular Benchmark Profiles (works even without a webcam) */}
+                {activeTab === "eyes" && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-medium text-slate-600 dark:text-slate-300">
+                      Synthetic feature presets:
+                    </span>
+                    {OCULAR_BENCHMARK_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          stopCamera();
+                          setCameraError(null);
+                          setScanError(null);
+                          setLiveOcular(preset.biometrics);
+                          setScanResult(
+                            buildLocalOcularScanResult(ocularModel, preset.biometrics)
+                          );
+                        }}
+                        className="text-cyan-700 dark:text-cyan-300 underline decoration-cyan-300/60 dark:decoration-cyan-500/40 underline-offset-2 hover:text-cyan-900 dark:hover:text-cyan-200 cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {/* Optional Multimodal Context Note */}
                 <div>
@@ -1004,122 +1961,15 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                     maxLength={400}
                     value={reflectionText}
                     onChange={(e) => setReflectionText(e.target.value)}
-                    placeholder="e.g., Just finished a long study block and my eyes feel tired..."
+                    placeholder="e.g., Smiling through meetings today, but my eyes feel exhausted..."
                     className="w-full rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white/85 dark:bg-slate-900/80 px-3.5 py-2.5 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-500/20 min-h-[44px]"
                   />
                 </div>
               </div>
             )}
 
-            {activeTab === "voice" && (
-              <div className="space-y-4">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    Vocal Prosody &amp; Tone Scanner
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Measures pitch (Hz), energy (RMS), cadence (ZCR), and brightness mapped to RAVDESS affective profiles
-                  </p>
-                </div>
-
-                {/* Live Web Audio Waveform Stage */}
-                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-950 p-4 space-y-3">
-                  <div className="flex items-center justify-between text-xs text-slate-300">
-                    <span className="font-medium">
-                      {isRecordingVoice
-                        ? "Listening — speak naturally for 4 to 8 seconds..."
-                        : voiceProsody
-                          ? `Voice sample captured (${voiceProsody.durationSec}s)`
-                          : "Press Record and share how your day feels"}
-                    </span>
-                    <span className="font-mono tabular-nums text-indigo-300">
-                      00:{String(voiceSeconds).padStart(2, "0")} / 00:08
-                    </span>
-                  </div>
-                  <canvas
-                    ref={waveCanvasRef}
-                    width={520}
-                    height={96}
-                    className="h-24 w-full rounded-xl bg-slate-900/90"
-                  />
-                  {voiceProsody && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-center">
-                      <div className="rounded-lg bg-slate-900/90 border border-slate-800 px-2.5 py-2">
-                        <p className="text-[11px] text-slate-400">Pitch F0</p>
-                        <p className="font-mono text-sm font-semibold tabular-nums text-white">
-                          {voiceProsody.pitchHz} Hz
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-900/90 border border-slate-800 px-2.5 py-2">
-                        <p className="text-[11px] text-slate-400">Energy</p>
-                        <p className="font-mono text-sm font-semibold tabular-nums text-white">
-                          {voiceProsody.energyRms}%
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-900/90 border border-slate-800 px-2.5 py-2">
-                        <p className="text-[11px] text-slate-400">Cadence</p>
-                        <p className="font-mono text-sm font-semibold tabular-nums text-white">
-                          {voiceProsody.cadenceZcr}%
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-900/90 border border-slate-800 px-2.5 py-2">
-                        <p className="text-[11px] text-slate-400">Brightness</p>
-                        <p className="font-mono text-sm font-semibold tabular-nums text-white">
-                          {voiceProsody.brightnessHz} Hz
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {voiceError && (
-                  <div className="flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
-                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                    <span>{voiceError}</span>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {!isRecordingVoice ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleStartVoiceCapture()}
-                      className="inline-flex items-center gap-2 rounded-xl bg-slate-900 dark:bg-white px-4 py-2.5 text-xs font-semibold text-white dark:text-slate-900 hover:opacity-90 cursor-pointer min-h-[44px]"
-                    >
-                      <Mic className="h-4 w-4" />
-                      {voiceProsody ? "Record Again" : "Start Voice Scan"}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => stopVoiceCapture(true)}
-                      className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer min-h-[44px]"
-                    >
-                      <Square className="h-3.5 w-3.5 fill-current" />
-                      Stop &amp; Measure Prosody
-                    </button>
-                  )}
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="voice-transcript"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5"
-                  >
-                    Spoken transcript (auto-captured where supported, or edit manually)
-                  </label>
-                  <textarea
-                    id="voice-transcript"
-                    rows={3}
-                    maxLength={800}
-                    value={voiceTranscript}
-                    onChange={(e) => setVoiceTranscript(e.target.value)}
-                    placeholder="What you spoke will appear here, or type a sentence to fuse with your vocal tone metrics..."
-                    className="w-full resize-none rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white/85 dark:bg-slate-900/80 px-3.5 py-2.5 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-500/20"
-                  />
-                </div>
-              </div>
-            )}
+            {/* Voice emotion scanning is intentionally postponed in Phases 2–6;
+                the Wellness Voice Companion agent remains fully active in the Voice tab. */}
 
             {activeTab === "text" && (
               <div className="space-y-4">
@@ -1168,6 +2018,43 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                       </button>
                     ))}
                   </div>
+
+                  {/* Phase 3 Multi-Emotion & Mixed-State Text Assessment Preview */}
+                  {reflectionText.trim().length > 0 && (() => {
+                    const mixed = analyzeTextAssessment(reflectionText);
+                    return (
+                      <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/25 p-3 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-indigo-900 dark:text-indigo-200">
+                            Text-Based Multi-Emotion Reading {mixed.isMixedState ? "· Mixed State" : ""}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            Source: Text Analysis · Uncertainty: {mixed.uncertaintyLevel}
+                          </span>
+                        </div>
+                        <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+                          {mixed.summary}
+                        </p>
+                        {mixed.detectedEmotions.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {mixed.detectedEmotions.map((em) => (
+                              <span
+                                key={em.emotion}
+                                className="rounded-md bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 dark:text-indigo-200"
+                              >
+                                {em.emotion} ({em.intensity})
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {mixed.negationsHandled.length > 0 && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                            Negations respected: {mixed.negationsHandled.join(", ")}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -1182,8 +2069,12 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
 
             {/* Primary Scan Submit Footer */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/70 dark:border-slate-700/70 pt-4">
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Trained on {report.vocabSize} n-gram features · {report.epochsRun} epochs
+              <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                {activeTab === "eyes"
+                  ? isOcularModelValidated
+                    ? `Validated Ocular Model · ${ocularModel.report.modelVersion}`
+                    : "Experimental synthetic ocular benchmark (real-world accuracy unestablished)"
+                  : `Trained on ${report.vocabSize} n-gram features · ${report.epochsRun} epochs`}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {activeTab !== "camera" && (
@@ -1194,7 +2085,9 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-300 dark:hover:border-indigo-500 disabled:opacity-50 cursor-pointer min-h-[44px]"
                   >
                     <Cpu className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                    Local Trained ML
+                    {activeTab === "eyes"
+                      ? "Experimental Local Ocular Score"
+                      : "Local Trained ML"}
                   </button>
                 )}
 
@@ -1211,10 +2104,16 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                     </>
                   ) : (
                     <>
-                      <ScanFace className="h-4 w-4" />
-                      {activeTab === "camera"
-                        ? "Scan Expression & Mood"
-                        : "Run Full Mood Scan"}
+                      {activeTab === "eyes" ? (
+                        <Eye className="h-4 w-4" />
+                      ) : (
+                        <ScanFace className="h-4 w-4" />
+                      )}
+                      {activeTab === "eyes"
+                        ? "Run Vision + RAG Fusion"
+                        : activeTab === "camera"
+                          ? "Scan Expression & Mood"
+                          : "Run Full Mood Scan"}
                     </>
                   )}
                 </button>
@@ -1231,15 +2130,27 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                   <div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       {displayedResult.engineUsed} · {displayedResult.modalityUsed.toUpperCase()}
+                      {displayedResult.experimentalStatus === "experimental_unvalidated"
+                        ? " · EXPERIMENTAL"
+                        : ""}
                     </p>
                     <div className="mt-1 flex items-baseline justify-between gap-2">
                       <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
                         {displayedResult.primaryEmotion}
                       </h2>
-                      <span className="font-mono text-lg font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">
-                        {displayedResult.scores[0]?.confidence}% confidence
+                      <span className="font-mono text-sm sm:text-base font-semibold tabular-nums text-indigo-700 dark:text-indigo-300">
+                        Relative score: {displayedResult.scores[0]?.confidence}/100
                       </span>
                     </div>
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      Relative model scores summing to 100 — exploratory signals, not calibrated
+                      probabilities or a confirmed emotional state.
+                    </p>
+                    {displayedResult.modelValidationNotice && (
+                      <div className="mt-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/75 dark:bg-amber-950/35 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
+                        {displayedResult.modelValidationNotice}
+                      </div>
+                    )}
                     <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                       {displayedResult.clinicalInsight}
                     </p>
@@ -1326,8 +2237,14 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                     </svg>
                   </div>
 
-                  {/* 6-Class Calibrated Confidence Bars */}
+                  {/* 6-Class Relative Model Score Bars (Summing to 100) */}
                   <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        Relative Model Scores
+                      </span>
+                      <span className="font-mono">Sum = 100 (non-probabilistic)</span>
+                    </div>
                     {displayedResult.scores.map((item) => {
                       const meta = EMOTION_META[item.emotion];
                       return (
@@ -1337,7 +2254,7 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                               {item.emotion}
                             </span>
                             <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                              {item.confidence}%
+                              {item.confidence} / 100
                             </span>
                           </div>
                           <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-700/80">
@@ -1368,6 +2285,40 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                             </span>{" "}
                             · {au.name} ({au.intensity}) — {au.cue}
                           </p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Retrieved Affective Vector RAG Evidence */}
+                  {displayedResult.ragEvidence && displayedResult.ragEvidence.length > 0 && (
+                    <div className="border-t border-slate-200/70 dark:border-slate-700/70 pt-3 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <p className="font-semibold text-slate-700 dark:text-slate-200">
+                          Retrieved Affective RAG Evidence
+                        </p>
+                        <span className="font-mono text-[11px] tabular-nums text-cyan-700 dark:text-cyan-300">
+                          Top-{displayedResult.ragEvidence.length} Cosine Matches
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {displayedResult.ragEvidence.map((match) => (
+                          <div
+                            key={match.id}
+                            className="rounded-lg border border-slate-200/70 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/60 px-2.5 py-2 space-y-0.5"
+                          >
+                            <div className="flex items-baseline justify-between gap-2 text-xs">
+                              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                {match.title}
+                              </span>
+                              <span className="font-mono text-[11px] font-semibold tabular-nums text-cyan-700 dark:text-cyan-300 shrink-0">
+                                {match.similarity}% · {match.emotion}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {match.source} · {match.facsPattern}
+                            </p>
+                          </div>
                         ))}
                       </div>
                     </div>
@@ -1434,29 +2385,130 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                     </div>
                   </div>
 
-                  {/* Interactive Online Fine-Tuning Correction */}
-                  <div className="space-y-1.5">
-                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      Not quite right? Tap your true mood to fine-tune the local model:
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {MOOD_CLASSES.map((em) => (
-                        <button
-                          key={em}
-                          type="button"
-                          onClick={() => handleTeachModel(em)}
-                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 cursor-pointer"
-                        >
-                          {em}
-                        </button>
-                      ))}
+                  {/* Explicit User Correction / Consented Personal Calibration */}
+                  {activeTab === "eyes" ||
+                  activeTab === "camera" ||
+                  displayedResult.modalityUsed === "eyes" ||
+                  displayedResult.modalityUsed === "camera" ? (
+                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/60 p-3 space-y-2.5">
+                      <div className="space-y-1">
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          Optional Personal Calibration (User-Confirmed Only)
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          If you opt in below, tapping your actual mood saves only numeric eye/brow
+                          feature ratios and your chosen label to a private local store. Raw photos
+                          are not stored, AI predictions are never saved automatically, and personal
+                          records are kept strictly separate from global model training.
+                        </p>
+                      </div>
+
+                      <label className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={calibrationConsent}
+                          onChange={(e) => handleToggleCalibrationConsent(e.target.checked)}
+                          className="mt-0.5 h-3.5 w-3.5 rounded accent-indigo-600 shrink-0"
+                        />
+                        <span>
+                          I consent to saving my manually confirmed mood label and numeric ocular
+                          feature ratios to my personal calibration store.
+                        </span>
+                      </label>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {MOOD_CLASSES.map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            disabled={!calibrationConsent}
+                            onClick={() => handleTeachModel(em)}
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            Confirm {em}
+                          </button>
+                        ))}
+                      </div>
+
+                      {customOcularSamples.length > 0 && (
+                        <div className="border-t border-slate-200/70 dark:border-slate-800 pt-2 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="font-medium text-slate-600 dark:text-slate-300">
+                              Saved personal records: {customOcularSamples.length}
+                            </span>
+                            <div className="flex items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={handleUndoPersonalCalibration}
+                                className="font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                              >
+                                Undo last
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleClearOcularCalibration}
+                                className="font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                              >
+                                Delete all
+                              </button>
+                            </div>
+                          </div>
+                          <div className="max-h-24 overflow-y-auto space-y-1 pr-1">
+                            {customOcularSamples.slice(0, 5).map((rec) => (
+                              <div
+                                key={rec.id}
+                                className="flex items-center justify-between gap-2 rounded-md bg-white/80 dark:bg-slate-900/80 px-2 py-1 text-[11px]"
+                              >
+                                <span className="text-slate-700 dark:text-slate-200 truncate">
+                                  {rec.emotion} · EAR{" "}
+                                  {(
+                                    (rec.features.earLeft + rec.features.earRight) /
+                                    2
+                                  ).toFixed(2)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePersonalCalibration(rec.id)}
+                                  className="text-rose-600 dark:text-rose-400 hover:underline shrink-0 cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {feedbackNotice && (
+                        <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          {feedbackNotice}
+                        </p>
+                      )}
                     </div>
-                    {feedbackNotice && (
-                      <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                        {feedbackNotice}
+                  ) : (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        Not quite right? Tap your true mood to refine your local text model:
                       </p>
-                    )}
-                  </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {MOOD_CLASSES.map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => handleTeachModel(em)}
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 cursor-pointer"
+                          >
+                            {em}
+                          </button>
+                        ))}
+                      </div>
+                      {feedbackNotice && (
+                        <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          {feedbackNotice}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               </>
             ) : (
@@ -1480,9 +2532,44 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
             )}
           </div>
         </div>
+
+        {/* Two-Report Before/After Comparison & Interactive Relief Checklist */}
+        {comparisonSession && (
+          <MoodComparisonReport
+            session={comparisonSession}
+            onToggleChecklistItem={handleToggleChecklistItem}
+            onLaunchChecklistItem={handleLaunchChecklistItem}
+            onStartFollowUpScan={handleStartFollowUpScan}
+            onStartNewSession={handleStartNewSession}
+          />
+        )}
+        </div>
       ) : (
         /* ===================== MODEL & DATASETS TRAINING LAB ===================== */
-        <div className="space-y-6">
+        <div className="space-y-8">
+          <OcularTrainingLabSection
+            report={ocularModel.report}
+            config={ocularConfig}
+            customCount={customOcularSamples.length}
+            isTraining={isTrainingOcular}
+            onChangeConfig={setOcularConfig}
+            onRetrain={handleRetrainOcularModel}
+            onClearCalibration={handleClearOcularCalibration}
+          />
+
+          <div className="border-t border-slate-200/80 dark:border-slate-800 pt-6 space-y-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Cpu className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                  Text &amp; Vocal Affective Ensemble Lab
+                </h2>
+              </div>
+              <p className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                GoEmotions + NRC-VAD + RAVDESS · {report.valAccuracy}% Val Accuracy
+              </p>
+            </div>
+
           {/* Top KPI Strip */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {[
@@ -2011,6 +3098,7 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
                 </div>
               </div>
             </div>
+          </div>
           </div>
         </div>
       )}

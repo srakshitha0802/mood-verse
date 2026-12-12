@@ -15,7 +15,15 @@ import {
   reauthenticateWithGoogle,
   reauthenticateWithPassword,
 } from "../firebase";
-import { deleteUserAccountData } from "../utils/firestoreService";
+import {
+  deleteAllAssessmentSessionsCloud,
+  deleteUserAccountData,
+} from "../utils/firestoreService";
+import { clearAllLocalAssessmentData } from "../utils/wellnessAssessmentEngine";
+import {
+  clearPersonalCalibrationSamples,
+  setPersonalCalibrationConsent,
+} from "../utils/ocularNeuralEngine";
 
 type ModalTab = "account" | "privacy" | "disclaimer";
 
@@ -27,6 +35,7 @@ interface AccountPrivacyModalProps {
   initialTab?: ModalTab;
   publicOnly?: boolean;
   onClearLocalUserData?: (uid: string) => void;
+  onAssessmentsCleared?: () => void;
 }
 
 export const AccountPrivacyModal: React.FC<AccountPrivacyModalProps> = ({
@@ -37,6 +46,7 @@ export const AccountPrivacyModal: React.FC<AccountPrivacyModalProps> = ({
   initialTab = "account",
   publicOnly = false,
   onClearLocalUserData,
+  onAssessmentsCleared,
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>(
     publicOnly ? "privacy" : initialTab
@@ -46,8 +56,38 @@ export const AccountPrivacyModal: React.FC<AccountPrivacyModalProps> = ({
   const [needsReauth, setNeedsReauth] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [clearingAssessments, setClearingAssessments] = useState(false);
+  const [assessmentClearNotice, setAssessmentClearNotice] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const handleClearAssessmentAndCalibrationData = async () => {
+    if (!user || clearingAssessments) return;
+    setClearingAssessments(true);
+    setAssessmentClearNotice(null);
+    try {
+      clearAllLocalAssessmentData(user.uid);
+      clearPersonalCalibrationSamples();
+      setPersonalCalibrationConsent(false);
+      let cloudDeleted = false;
+      if (emailVerified) {
+        await deleteAllAssessmentSessionsCloud(user.uid);
+        cloudDeleted = true;
+      }
+      onAssessmentsCleared?.();
+      setAssessmentClearNotice(
+        cloudDeleted
+          ? "Cleared local assessment history, personal ocular calibration records & consent, and synced Firestore assessment summaries."
+          : "Cleared local assessment history and personal ocular calibration records & consent on this device."
+      );
+    } catch {
+      setAssessmentClearNotice(
+        "Cleared local device assessment and calibration records, but cloud Firestore deletion could not be completed. Please retry while online."
+      );
+    } finally {
+      setClearingAssessments(false);
+    }
+  };
 
   const isPasswordAccount = Boolean(
     user?.providerData?.some((p) => p.providerId === "password")
@@ -310,6 +350,33 @@ export const AccountPrivacyModal: React.FC<AccountPrivacyModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 p-4 space-y-2.5">
+                <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                  Delete Scanner Assessments &amp; Calibration Data Only
+                </h3>
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  Keep your account, journal, and daily updates while erasing your emotional
+                  assessment sessions, before/after comparisons, activity feedback history, and
+                  optional personal ocular calibration records (revoking calibration consent).
+                </p>
+                {assessmentClearNotice && (
+                  <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                    {assessmentClearNotice}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={clearingAssessments}
+                  onClick={() => void handleClearAssessmentAndCalibrationData()}
+                  className="inline-flex items-center gap-2 rounded-xl border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {clearingAssessments
+                    ? "Clearing Assessment & Calibration Data..."
+                    : "Delete Assessment & Calibration Data"}
+                </button>
+              </div>
             </>
           )}
 
@@ -341,15 +408,22 @@ export const AccountPrivacyModal: React.FC<AccountPrivacyModalProps> = ({
 
               <section className="space-y-1.5">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  3. AI Mood Scanner, Chat, Reframing &amp; Live Voice Audio
+                  3. On-Device Visual Assessment, Calibration &amp; Optional Cloud AI Features
                 </h3>
                 <p>
-                  When you choose to run a camera or voice mood scan, chat with Aura, request
-                  a CBT reframe, generate a daily reset plan, or start a live voice session,
-                  your input is transmitted securely over HTTPS/WSS to generate supportive
-                  insights and is not stored on external servers. Camera and microphone access
-                  starts only when you tap to begin and stops immediately when you end the scan
-                  or session.
+                  Visual mood assessments (live camera and uploaded images) and scan-quality checks
+                  run locally in your browser using MediaPipe facial landmarking. Raw photos, camera
+                  frames, and biometric landmark arrays are not uploaded to external servers during
+                  standard visual assessment and are not saved to Firestore. Optional personal
+                  calibration stores only numeric feature ratios on your local device after explicit
+                  consent and is never automatically shared with global model training.
+                </p>
+                <p>
+                  When you explicitly use optional cloud AI features (Aura Chat, CBT thought
+                  reframing, Daily Reset Plan, or Wellness Voice Companion), only the text or live
+                  audio you submit for that feature is transmitted over HTTPS/WSS to generate a
+                  response. Camera and microphone access start only when you tap to begin and stop
+                  immediately when you end the scan or session.
                 </p>
               </section>
 
@@ -358,9 +432,11 @@ export const AccountPrivacyModal: React.FC<AccountPrivacyModalProps> = ({
                   4. Your Control &amp; Deletion Rights
                 </h3>
                 <p>
-                  You can delete individual entries anytime, export your wellness summary from
-                  Wellness Insights, or permanently erase your entire account and all cloud
-                  records directly inside the Account &amp; Data tab.
+                  You can delete individual assessment sessions in Wellness Insights, erase all
+                  local and Firestore assessment and calibration records in the Account &amp; Data
+                  tab, or permanently delete your account. Note: if optional external MongoDB
+                  mirroring is configured on a self-hosted server deployment, ask the deployment
+                  administrator to purge mirrored database copies as well.
                 </p>
               </section>
             </div>

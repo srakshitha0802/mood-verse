@@ -443,6 +443,156 @@
         "label",
         "createdAt"
       ]
+    },
+    "AssessmentSession": {
+      "title": "AssessmentSession",
+      "description": "Structured emotional wellness assessment and before/after comparison summary (no raw images or biometric landmark arrays stored).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["in_progress", "completed"],
+          "maxLength": 20
+        },
+        "initialEmotions": {
+          "type": "array",
+          "description": "Bounded list of up to 11 user-selected initial emotions."
+        },
+        "initialStress": {
+          "type": "number"
+        },
+        "initialCalmness": {
+          "type": "number"
+        },
+        "initialEnergy": {
+          "type": "number"
+        },
+        "initialMood": {
+          "type": "number"
+        },
+        "initialNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "initialInputMode": {
+          "type": "string",
+          "enum": ["live_camera", "image_upload", "text_fallback", "self_report_only"],
+          "maxLength": 24
+        },
+        "initialVisualQuality": {
+          "type": "string",
+          "enum": ["good", "limited", "unreliable", "none"],
+          "maxLength": 16
+        },
+        "initialVisualFeedback": {
+          "type": "string",
+          "enum": ["yes", "partly", "no", "not_sure", "none"],
+          "maxLength": 16
+        },
+        "activitiesCount": {
+          "type": "number"
+        },
+        "completedActivities": {
+          "type": "array",
+          "description": "Bounded list of up to 12 completed activity titles."
+        },
+        "skippedActivities": {
+          "type": "array",
+          "description": "Bounded list of up to 12 skipped activity titles."
+        },
+        "replacedActivities": {
+          "type": "array",
+          "description": "Bounded list of up to 12 replaced activity titles."
+        },
+        "helpfulYesCount": {
+          "type": "number"
+        },
+        "helpfulLittleCount": {
+          "type": "number"
+        },
+        "helpfulNoCount": {
+          "type": "number"
+        },
+        "finalEmotions": {
+          "type": "array",
+          "description": "Bounded list of up to 11 user-selected final emotions."
+        },
+        "finalStress": {
+          "type": "number"
+        },
+        "finalCalmness": {
+          "type": "number"
+        },
+        "finalEnergy": {
+          "type": "number"
+        },
+        "finalMood": {
+          "type": "number"
+        },
+        "finalNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "finalVisualQuality": {
+          "type": "string",
+          "enum": ["good", "limited", "unreliable", "none"],
+          "maxLength": 16
+        },
+        "visualComparisonStatus": {
+          "type": "string",
+          "enum": ["comparable", "inconclusive", "unavailable"],
+          "maxLength": 16
+        },
+        "summaryText": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "status",
+        "initialEmotions",
+        "initialStress",
+        "initialCalmness",
+        "initialEnergy",
+        "initialMood",
+        "initialNote",
+        "initialInputMode",
+        "initialVisualQuality",
+        "initialVisualFeedback",
+        "activitiesCount",
+        "completedActivities",
+        "skippedActivities",
+        "replacedActivities",
+        "helpfulYesCount",
+        "helpfulLittleCount",
+        "helpfulNoCount",
+        "finalEmotions",
+        "finalStress",
+        "finalCalmness",
+        "finalEnergy",
+        "finalMood",
+        "finalNote",
+        "finalVisualQuality",
+        "visualComparisonStatus",
+        "summaryText",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -477,6 +627,11 @@
     "/users/{userId}/rewardEvents/{eventId}": {
       "schema": { "$ref": "#/entities/RewardEvent" },
       "description": "Immutable daily streak (+1), 10-day milestone bonus, and relief game (+5) reward records."
+    },
+    "/users/{userId}/assessmentSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AssessmentSession" },
+      "description": "Private owner-only emotional wellness assessment and before/after comparison summaries (without raw photos or biometric landmarks)."
     }
   }
 }
+

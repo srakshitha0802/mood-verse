@@ -10,6 +10,7 @@ import {
   resolveCanonicalOrigin,
 } from "./server/app.ts";
 import { renderSeoHtml } from "./server/seo.ts";
+import { closeMongoConnection } from "./server/mongodb.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -134,6 +135,7 @@ async function startServer() {
         // ignore
       }
     });
+    void closeMongoConnection();
     server.close(() => {
       process.exit(0);
     });

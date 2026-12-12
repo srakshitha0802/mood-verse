@@ -8,6 +8,7 @@ import {
   Gamepad2,
   Moon,
   Sparkles,
+  Trash2,
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import {
   MoodEntry,
   UserProfile,
   VoiceSessionNote,
+  WellnessAssessmentSession,
 } from "../types";
 import { EMOTION_META } from "../utils/sentimentAnalyzer";
 import { getMoodRecommendedGames } from "../utils/gameCatalog";
@@ -36,6 +38,8 @@ interface WellnessInsightsProps {
   journalEntries: JournalEntry[];
   cbtReframes: CbtReframe[];
   voiceSessions: VoiceSessionNote[];
+  assessmentSessions?: WellnessAssessmentSession[];
+  onDeleteAssessmentSession?: (sessionId: string) => void;
   latestMood: EmotionLabel;
   streak?: StreakSnapshot;
   recovery?: RecoveryNormalizationSummary;
@@ -71,6 +75,8 @@ export const WellnessInsights: React.FC<WellnessInsightsProps> = ({
   journalEntries,
   cbtReframes,
   voiceSessions,
+  assessmentSessions = [],
+  onDeleteAssessmentSession,
   latestMood,
   streak,
   recovery,
@@ -818,6 +824,116 @@ export const WellnessInsights: React.FC<WellnessInsightsProps> = ({
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Phase 7: Personal Assessment & Before/After Progress History */}
+      <div className="glass-panel rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Emotional Assessment &amp; Before/After History
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Tracks your self-reported ratings, visual scan quality availability, activity
+              completion, and helpfulness feedback over time. Normal day-to-day fluctuations are
+              expected and are not a clinical diagnosis.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate("scanner")}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+          >
+            New Assessment
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {assessmentSessions.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-center text-xs text-slate-500 dark:text-slate-400">
+            No unified assessment sessions recorded yet. Start an Assessment Flow in Mood Scanner
+            to log initial and final self-reports, activity feedback, and visual quality notes.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {assessmentSessions.slice(0, 12).map((session) => {
+              const init = session.initialAssessment;
+              const fin = session.finalAssessment;
+              const completed = session.activities.filter((a) => a.status === "completed");
+              const skipped = session.activities.filter((a) => a.status === "skipped");
+              const replaced = session.activities.filter((a) => a.status === "replaced");
+              const helpedYes = session.activities.filter((a) => a.helpfulness === "yes").length;
+              const helpedLittle = session.activities.filter(
+                (a) => a.helpfulness === "a_little"
+              ).length;
+              const helpedNo = session.activities.filter((a) => a.helpfulness === "no").length;
+
+              return (
+                <div
+                  key={session.id}
+                  className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 p-4 space-y-2.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {new Date(session.createdAt).toLocaleDateString("en-US", {
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                          hour: "numeric",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                      <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                        Visual: {init.visualAssessment?.quality.status ?? "not used"}
+                        {fin ? ` → ${fin.visualAssessment?.quality.status ?? "not used"}` : ""}
+                      </span>
+                      {session.comparison && (
+                        <span className="rounded-md bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                          Comparison: {session.comparison.visualSignalChange.status}
+                        </span>
+                      )}
+                    </div>
+
+                    {onDeleteAssessmentSession && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteAssessmentSession(session.id)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-slate-700 dark:text-slate-300">
+                    <div>
+                      <strong className="text-slate-900 dark:text-white">Initial: </strong>
+                      {init.selfReport.emotions.join(", ")} · Stress {init.selfReport.ratings.stress}/10 · Calm {init.selfReport.ratings.calmness}/10 · Energy {init.selfReport.ratings.energy}/10 · Mood {init.selfReport.ratings.overallMood}/10
+                    </div>
+                    <div>
+                      <strong className="text-slate-900 dark:text-white">Final: </strong>
+                      {fin
+                        ? `${fin.selfReport.emotions.join(", ")} · Stress ${fin.selfReport.ratings.stress}/10 · Calm ${fin.selfReport.ratings.calmness}/10 · Energy ${fin.selfReport.ratings.energy}/10 · Mood ${fin.selfReport.ratings.overallMood}/10`
+                        : "Final check-in not taken yet"}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-2">
+                    <span>
+                      Activities: {completed.length} completed · {skipped.length} skipped ·{" "}
+                      {replaced.length} replaced (of {session.activities.length})
+                    </span>
+                    <span>
+                      Feedback: {helpedYes} Yes · {helpedLittle} A little · {helpedNo} No
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

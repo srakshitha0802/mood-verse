@@ -30,9 +30,20 @@ import {
   RewardEventType,
   UserProfile,
   VoiceSessionNote,
+  WellnessAssessmentSession,
 } from "../types";
 import { analyzeSentiment } from "./sentimentAnalyzer";
 import { getMilestoneBonusPoints } from "./rewardsEngine";
+import {
+  deleteMongoCbtReframe,
+  deleteMongoJournalEntry,
+  deleteMongoMoodEntry,
+  syncMongoCbtReframe,
+  syncMongoDailyUpdate,
+  syncMongoJournalEntry,
+  syncMongoMoodEntry,
+  syncMongoRewardEvent,
+} from "./mongoClient";
 
 function tsToMillis(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
@@ -251,6 +262,7 @@ export async function saveDailyUpdate(
         createdAt: serverTimestamp(),
       });
     }
+    void syncMongoDailyUpdate(dateKey, { ...update, dateKey }).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -319,6 +331,7 @@ export async function addMoodEntry(userId: string, entry: MoodEntry): Promise<vo
       recommendedModule: entry.recommendedModule.slice(0, 32),
       createdAt: serverTimestamp(),
     });
+    void syncMongoMoodEntry(id, entry).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -328,6 +341,7 @@ export async function removeMoodEntry(userId: string, id: string): Promise<void>
   const path = `users/${userId}/moodEntries/${id}`;
   try {
     await deleteDoc(doc(db, "users", userId, "moodEntries", id));
+    void deleteMongoMoodEntry(id).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -390,6 +404,7 @@ export async function addJournalEntry(
       confidence: Math.max(0, Math.min(100, Math.round(entry.confidence))),
       createdAt: serverTimestamp(),
     });
+    void syncMongoJournalEntry(id, entry).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -399,6 +414,7 @@ export async function removeJournalEntry(userId: string, id: string): Promise<vo
   const path = `users/${userId}/journalEntries/${id}`;
   try {
     await deleteDoc(doc(db, "users", userId, "journalEntries", id));
+    void deleteMongoJournalEntry(id).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -461,6 +477,7 @@ export async function addCbtReframe(
       distressAfter: Math.max(1, Math.min(10, Math.round(item.distressAfter))),
       createdAt: serverTimestamp(),
     });
+    void syncMongoCbtReframe(id, item).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -470,6 +487,7 @@ export async function removeCbtReframe(userId: string, id: string): Promise<void
   const path = `users/${userId}/cbtReframes/${id}`;
   try {
     await deleteDoc(doc(db, "users", userId, "cbtReframes", id));
+    void deleteMongoCbtReframe(id).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -643,6 +661,27 @@ export async function recordDailyStreakReward(
     }
 
     await batch.commit();
+    void syncMongoRewardEvent({
+      id: dailyId,
+      dateKey: safeDate,
+      eventType: "daily",
+      points: 1,
+      streakDay: safeStreakDay,
+      label: `Day ${safeStreakDay} Daily Check-In (+1 pt)`.slice(0, 120),
+    }).catch(() => {});
+    if (milestoneBonus > 0) {
+      void syncMongoRewardEvent({
+        id: `milestone-${safeDate}`,
+        dateKey: safeDate,
+        eventType: "milestone",
+        points: milestoneBonus,
+        streakDay: safeStreakDay,
+        label: `Day ${safeStreakDay} Milestone Extra Reward (+${milestoneBonus} pts)`.slice(
+          0,
+          120
+        ),
+      }).catch(() => {});
+    }
     return { dailyAwarded: true, milestoneBonus };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, dailyPath);
@@ -682,9 +721,149 @@ export async function recordGameReward(
       label: `Played ${gameLabel} (+5 pts)`.slice(0, 120),
       createdAt: serverTimestamp(),
     });
+    void syncMongoRewardEvent({
+      id: eventId,
+      dateKey: safeDate,
+      eventType: "game",
+      points: 5,
+      streakDay: safeStreakDay,
+      gameId,
+      label: `Played ${gameLabel} (+5 pts)`.slice(0, 120),
+    }).catch(() => {});
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Converts a full WellnessAssessmentSession into a sanitized, image-free Firestore
+ * summary document matching firestore.rules `isValidAssessmentSession`.
+ */
+function buildFirestoreAssessmentPayload(
+  userId: string,
+  session: WellnessAssessmentSession,
+  isCreate: boolean
+) {
+  const init = session.initialAssessment;
+  const fin = session.finalAssessment;
+  const completed = session.activities
+    .filter((a) => a.status === "completed")
+    .map((a) => a.title.slice(0, 120))
+    .slice(0, 12);
+  const skipped = session.activities
+    .filter((a) => a.status === "skipped")
+    .map((a) => a.title.slice(0, 120))
+    .slice(0, 12);
+  const replaced = session.activities
+    .filter((a) => a.status === "replaced")
+    .map((a) => a.title.slice(0, 120))
+    .slice(0, 12);
+
+  const summaryText = session.comparison
+    ? [...session.comparison.overallInterpretation.changed, ...session.comparison.overallInterpretation.unchanged]
+        .slice(0, 3)
+        .join(" ")
+        .slice(0, 600)
+    : init.aiComparison.userReportedSummary.slice(0, 600);
+
+  return {
+    userId,
+    status: fin ? ("completed" as const) : ("in_progress" as const),
+    initialEmotions: init.selfReport.emotions.slice(0, 11),
+    initialStress: Math.max(1, Math.min(10, Math.round(init.selfReport.ratings.stress))),
+    initialCalmness: Math.max(1, Math.min(10, Math.round(init.selfReport.ratings.calmness))),
+    initialEnergy: Math.max(1, Math.min(10, Math.round(init.selfReport.ratings.energy))),
+    initialMood: Math.max(1, Math.min(10, Math.round(init.selfReport.ratings.overallMood))),
+    initialNote: (init.selfReport.note ?? "").slice(0, 500),
+    initialInputMode: init.inputMode,
+    initialVisualQuality: init.visualAssessment?.quality.status ?? "none",
+    initialVisualFeedback: init.visualFeedback?.accuracy ?? "none",
+    activitiesCount: Math.min(12, session.activities.length),
+    completedActivities: completed,
+    skippedActivities: skipped,
+    replacedActivities: replaced,
+    helpfulYesCount: Math.min(12, session.activities.filter((a) => a.helpfulness === "yes").length),
+    helpfulLittleCount: Math.min(12, session.activities.filter((a) => a.helpfulness === "a_little").length),
+    helpfulNoCount: Math.min(12, session.activities.filter((a) => a.helpfulness === "no").length),
+    finalEmotions: fin ? fin.selfReport.emotions.slice(0, 11) : [],
+    finalStress: fin ? Math.max(1, Math.min(10, Math.round(fin.selfReport.ratings.stress))) : 0,
+    finalCalmness: fin ? Math.max(1, Math.min(10, Math.round(fin.selfReport.ratings.calmness))) : 0,
+    finalEnergy: fin ? Math.max(1, Math.min(10, Math.round(fin.selfReport.ratings.energy))) : 0,
+    finalMood: fin ? Math.max(1, Math.min(10, Math.round(fin.selfReport.ratings.overallMood))) : 0,
+    finalNote: (fin?.selfReport.note ?? "").slice(0, 500),
+    finalVisualQuality: fin?.visualAssessment?.quality.status ?? "none",
+    visualComparisonStatus: session.comparison?.visualSignalChange.status ?? "unavailable",
+    summaryText,
+    ...(isCreate ? { createdAt: serverTimestamp() } : {}),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export async function saveAssessmentSessionCloud(
+  userId: string,
+  session: WellnessAssessmentSession
+): Promise<void> {
+  const safeId = session.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 120) || sanitizeId("assess");
+  const path = `users/${userId}/assessmentSessions/${safeId}`;
+  const ref = doc(db, "users", userId, "assessmentSessions", safeId);
+
+  try {
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      await setDoc(ref, buildFirestoreAssessmentPayload(userId, session, true));
+    } else if (existing.data()?.status === "in_progress") {
+      const payload = buildFirestoreAssessmentPayload(userId, session, false);
+      const {
+        userId: _uid,
+        initialEmotions: _ie,
+        initialStress: _is,
+        initialCalmness: _ic,
+        initialEnergy: _ien,
+        initialMood: _im,
+        initialNote: _in,
+        initialInputMode: _iim,
+        initialVisualQuality: _ivq,
+        ...updateFields
+      } = payload;
+      await updateDoc(ref, updateFields);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAssessmentSessionCloud(
+  userId: string,
+  sessionId: string
+): Promise<void> {
+  const safeId = sessionId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 120);
+  if (!safeId) return;
+  const path = `users/${userId}/assessmentSessions/${safeId}`;
+  try {
+    await deleteDoc(doc(db, "users", userId, "assessmentSessions", safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteAllAssessmentSessionsCloud(userId: string): Promise<void> {
+  const path = `users/${userId}/assessmentSessions`;
+  try {
+    const q = query(
+      collection(db, "users", userId, "assessmentSessions"),
+      where("userId", "==", userId)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return;
+    const docs = snap.docs;
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = writeBatch(db);
+      docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -701,6 +880,7 @@ export async function deleteUserAccountData(userId: string): Promise<void> {
     "appointments",
     "voiceSessions",
     "rewardEvents",
+    "assessmentSessions",
   ];
 
   for (const sub of subcollections) {

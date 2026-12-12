@@ -59,12 +59,14 @@ import {
   RewardEvent,
   UserProfile,
   VoiceSessionNote,
+  WellnessAssessmentSession,
 } from "./types";
 import {
   addCbtReframe,
   addJournalEntry,
   addMoodEntry,
   addVoiceSessionNote,
+  deleteAssessmentSessionCloud,
   ensureUserProfile,
   getTodayDateKey,
   recordDailyStreakReward,
@@ -73,6 +75,7 @@ import {
   removeJournalEntry,
   removeMoodEntry,
   removeVoiceSessionNote,
+  saveAssessmentSessionCloud,
   saveDailyUpdate,
   subscribeCbtReframes,
   subscribeDailyUpdates,
@@ -83,6 +86,15 @@ import {
   updateUserProfilePrefs,
 } from "./utils/firestoreService";
 import {
+  clearAllLocalAssessmentData,
+  deleteAssessmentSessionLocal,
+  loadAssessmentSessions,
+} from "./utils/wellnessAssessmentEngine";
+import {
+  clearPersonalCalibrationSamples,
+  setPersonalCalibrationConsent,
+} from "./utils/ocularNeuralEngine";
+import {
   DAILY_CHECKIN_POINTS,
   GAME_SESSION_POINTS,
   analyzeRecoveryAndNormalization,
@@ -90,10 +102,15 @@ import {
   getMilestoneBonusPoints,
 } from "./utils/rewardsEngine";
 import {
+  buildCareCheckInCopy,
   buildDailyReminderCopy,
+  DEFAULT_CARE_PREFS,
   deliverSystemNotification,
+  loadCareNotificationPrefs,
   loadReadNotificationIds,
+  saveCareNotificationPrefs,
   saveReadNotificationIds,
+  shouldTriggerCareCheckIn,
   shouldTriggerDailyReminder,
   sortNotificationsNewestFirst,
 } from "./utils/notificationEngine";
@@ -225,7 +242,7 @@ const NAV_ITEMS: NavItem[] = [
     section: "daily_care",
     label: "Mood Scanner",
     shortLabel: "Scan",
-    breadcrumb: "Daily Rhythm · Mood Scanner & ML Lab",
+    breadcrumb: "Mood Scanner",
     icon: ScanFace,
   },
   {
@@ -233,7 +250,7 @@ const NAV_ITEMS: NavItem[] = [
     section: "daily_care",
     label: "Wellness Insights",
     shortLabel: "Insights",
-    breadcrumb: "Daily Rhythm · Trends & Reflections",
+    breadcrumb: "Wellness Insights",
     icon: BarChart3,
   },
   {
@@ -241,7 +258,7 @@ const NAV_ITEMS: NavItem[] = [
     section: "daily_care",
     label: "Streaks & Rewards",
     shortLabel: "Rewards",
-    breadcrumb: "Daily Rhythm · Streaks, Rewards & Recovery",
+    breadcrumb: "Streaks & Rewards",
     icon: Award,
   },
   {
@@ -249,7 +266,7 @@ const NAV_ITEMS: NavItem[] = [
     section: "daily_care",
     label: "Mood Check-In",
     shortLabel: "Mood",
-    breadcrumb: "Daily Rhythm · Gentle Check-In",
+    breadcrumb: "Mood Check-In",
     icon: HeartPulse,
   },
   {
@@ -257,7 +274,7 @@ const NAV_ITEMS: NavItem[] = [
     section: "support",
     label: "Voice Companion",
     shortLabel: "Talk",
-    breadcrumb: "Talk & Reflect · Granny, Mom, Friend & More",
+    breadcrumb: "Voice Companion",
     icon: Mic,
   },
   {
@@ -482,6 +499,7 @@ export default function App() {
     enabled: false,
     time: "20:00",
     frequency: "Daily",
+    ...DEFAULT_CARE_PREFS,
   });
   const [dueReminderBanner, setDueReminderBanner] = useState<{
     title: string;
@@ -590,6 +608,7 @@ export default function App() {
         enabled: Boolean(localProfile.reminderEnabled),
         time: localProfile.reminderTime || "20:00",
         frequency: localProfile.reminderFrequency || "Daily",
+        ...loadCareNotificationPrefs(uid),
       });
       setProfileReady(true);
       return;
@@ -681,6 +700,7 @@ export default function App() {
           enabled: Boolean(prof.reminderEnabled),
           time: prof.reminderTime || "20:00",
           frequency: prof.reminderFrequency || "Daily",
+          ...loadCareNotificationPrefs(uid),
         });
         setProfileReady(true);
       } catch {
@@ -1090,12 +1110,51 @@ export default function App() {
     handleClaimDailyReward,
   ]);
 
-  // Scheduled Daily Notification Engine (Daily / Weekdays / Twice Daily)
+  // Scheduled Daily Notification Engine (Custom Check-In + 9:00 AM & 9:00 PM Caring Messages)
   useEffect(() => {
-    if (!user || !profileReady || !reminders.enabled) return;
+    if (!user || !profileReady) return;
     const slotStorageKey = `mv_notif_slot_${user.uid}`;
+    const morningSlotKey = `mv_care_morning_slot_${user.uid}`;
+    const eveningSlotKey = `mv_care_evening_slot_${user.uid}`;
 
     const checkReminder = () => {
+      const now = new Date();
+
+      // 1. Daily 9:00 AM ("be happy") & 9:00 PM ("don't stress out") caring messages
+      try {
+        const deliveredCare = {
+          morning: localStorage.getItem(morningSlotKey),
+          evening: localStorage.getItem(eveningSlotKey),
+        };
+        const careCheck = shouldTriggerCareCheckIn(reminders, now, deliveredCare);
+        if (careCheck.due && careCheck.slot) {
+          localStorage.setItem(
+            careCheck.slot === "morning" ? morningSlotKey : eveningSlotKey,
+            careCheck.slotKey
+          );
+          const careCopy = buildCareCheckInCopy(careCheck.slot, currentMemberName, now);
+          setDueReminderBanner(careCopy);
+          pushLiveNotification({
+            id: `care-${careCheck.slotKey}`,
+            kind: careCheck.slot === "morning" ? "morning_care" : "evening_care",
+            title: careCopy.title,
+            body: careCopy.body,
+            createdAt: Date.now(),
+            actionLabel: careCheck.slot === "morning" ? "Scan Mood" : "Breathe & Unwind",
+            targetModule: careCheck.slot === "morning" ? "scanner" : "breathing",
+          });
+          void deliverSystemNotification(
+            careCopy.title,
+            careCopy.body,
+            `moodverse-${careCheck.slotKey}`
+          );
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+
+      // 2. Streak / Custom Daily Check-In Reminder
+      if (!reminders.enabled) return;
       let lastSlot: string | null = null;
       try {
         lastSlot = localStorage.getItem(slotStorageKey);
@@ -1103,7 +1162,7 @@ export default function App() {
         // ignore
       }
 
-      const check = shouldTriggerDailyReminder(reminders, new Date(), lastSlot);
+      const check = shouldTriggerDailyReminder(reminders, now, lastSlot);
       if (!check.due) return;
 
       try {
@@ -1160,6 +1219,29 @@ export default function App() {
       `moodverse-test-${Date.now()}`
     );
   }, [streakSnapshot, currentMemberName, pushLiveNotification]);
+
+  const handleSendCarePreview = useCallback(
+    async (slot: "morning" | "evening"): Promise<boolean> => {
+      const copy = buildCareCheckInCopy(slot, currentMemberName, new Date());
+      playSoftChime(slot === "morning" ? 587.33 : 440, 0.85, 0.12);
+      setDueReminderBanner(copy);
+      pushLiveNotification({
+        id: `care-preview-${slot}-${Date.now()}`,
+        kind: slot === "morning" ? "morning_care" : "evening_care",
+        title: copy.title,
+        body: copy.body,
+        createdAt: Date.now(),
+        actionLabel: slot === "morning" ? "Scan Mood" : "Breathe & Unwind",
+        targetModule: slot === "morning" ? "scanner" : "breathing",
+      });
+      return deliverSystemNotification(
+        copy.title,
+        copy.body,
+        `moodverse-care-preview-${slot}-${Date.now()}`
+      );
+    },
+    [currentMemberName, pushLiveNotification]
+  );
 
   const prefetchModule = useCallback((id: ModuleId) => {
     void moduleLoaders[id]?.();
@@ -1268,6 +1350,17 @@ export default function App() {
       // ignore history sync errors in restricted contexts
     }
   }, [activeModule]);
+
+  const [assessmentSessions, setAssessmentSessions] = useState<WellnessAssessmentSession[]>([]);
+
+  useEffect(() => {
+    const targetUid = user?.uid;
+    if (!targetUid) {
+      setAssessmentSessions([]);
+      return;
+    }
+    setAssessmentSessions(loadAssessmentSessions(targetUid));
+  }, [user?.uid]);
 
   if (!authReady) {
     return (
@@ -1475,6 +1568,7 @@ export default function App() {
 
   const handleUpdateReminders = (settings: ReminderSettings) => {
     setReminders(settings);
+    saveCareNotificationPrefs(uid, settings);
     if (!emailVerified) {
       setProfile((prev) => {
         if (!prev) return prev;
@@ -1496,6 +1590,24 @@ export default function App() {
     );
   };
 
+  const handlePersistAssessmentSession = (session: WellnessAssessmentSession) => {
+    setAssessmentSessions((prev) =>
+      [session, ...prev.filter((s) => s.id !== session.id)].slice(0, 60)
+    );
+    if (uid && emailVerified) {
+      void saveAssessmentSessionCloud(uid, session).catch(() => {});
+    }
+  };
+
+  const handleDeleteAssessmentSession = (sessionId: string) => {
+    if (!uid) return;
+    const next = deleteAssessmentSessionLocal(uid, sessionId);
+    setAssessmentSessions(next);
+    if (emailVerified) {
+      void deleteAssessmentSessionCloud(uid, sessionId).catch(() => {});
+    }
+  };
+
   const clearLocalUserData = (targetUid: string) => {
     const exactKeys = [
       `mv_local_${targetUid}_profile`,
@@ -1513,6 +1625,10 @@ export default function App() {
       "moodverse_aura_chat_v2",
     ];
     exactKeys.forEach(clearLocalKey);
+    clearAllLocalAssessmentData(targetUid);
+    clearPersonalCalibrationSamples();
+    setPersonalCalibrationConsent(false);
+    setAssessmentSessions([]);
     try {
       const planPrefix = `mv_ai_plan_${targetUid}_`;
       const keysToRemove: string[] = [];
@@ -2003,10 +2119,12 @@ export default function App() {
 
                 {activeModule === "scanner" && (
                   <MoodScanner
+                    userId={uid}
                     moodHistory={moodHistory}
                     onSaveMood={handleSaveMood}
                     onNavigate={navigateTo}
                     onLaunchGame={launchGame}
+                    onPersistAssessmentSession={handlePersistAssessmentSession}
                   />
                 )}
 
@@ -2018,6 +2136,8 @@ export default function App() {
                     journalEntries={journalEntries}
                     cbtReframes={cbtReframes}
                     voiceSessions={voiceSessions}
+                    assessmentSessions={assessmentSessions}
+                    onDeleteAssessmentSession={handleDeleteAssessmentSession}
                     latestMood={latestMood}
                     streak={streakSnapshot}
                     recovery={recoverySummary}
@@ -2100,6 +2220,7 @@ export default function App() {
                     onDeleteJournal={handleDeleteJournal}
                     reminders={reminders}
                     onUpdateReminders={handleUpdateReminders}
+                    onSendCarePreview={handleSendCarePreview}
                   />
                 )}
               </motion.div>
@@ -2359,6 +2480,7 @@ export default function App() {
             user={user}
             emailVerified={emailVerified}
             onClearLocalUserData={clearLocalUserData}
+            onAssessmentsCleared={() => setAssessmentSessions([])}
           />
         )}
         {commandOpen && (
@@ -2391,6 +2513,7 @@ export default function App() {
             onMarkRead={handleMarkNotificationRead}
             onMarkAllRead={handleMarkAllNotificationsRead}
             onSendTestNotification={handleSendTestNotification}
+            onSendCarePreview={handleSendCarePreview}
             onNavigate={navigateTo}
           />
         )}

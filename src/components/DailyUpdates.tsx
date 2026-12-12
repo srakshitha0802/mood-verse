@@ -16,6 +16,9 @@ import {
   ScanFace,
   Award,
   ArrowRight,
+  ClipboardCheck,
+  ShieldCheck,
+  Sun,
 } from "lucide-react";
 import {
   DailyUpdate,
@@ -32,6 +35,7 @@ import {
   type StreakSnapshot,
   getMilestoneBonusPoints,
 } from "../utils/rewardsEngine";
+import { loadActiveMoodSession } from "../utils/moodComparisonEngine";
 import { AiResetPlanCard } from "./AiResetPlanCard";
 
 interface DailyUpdatesProps {
@@ -271,15 +275,14 @@ export const DailyUpdates: React.FC<DailyUpdatesProps> = ({
               className="h-14 w-14 sm:h-16 sm:w-16 rounded-full bg-white p-0.5 object-contain shadow-sm ring-2 ring-indigo-200/80 dark:ring-indigo-400/35 shrink-0"
             />
             <div className="min-w-0 max-w-xl">
-              <p className="text-xs sm:text-sm font-semibold text-indigo-700 dark:text-indigo-300 tracking-tight">
-                Daily Rhythm · Your Calm Lavender Sanctuary
+              <p className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 tracking-tight">
+                Daily Rhythm
               </p>
-              <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+              <h1 className="mt-0.5 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
                 {greetingText}, {firstName}
               </h1>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                Take a gentle breath—there&apos;s no rush here. Check in with how
-                your heart and body feel today whenever you&apos;re ready.
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                Check in gently, scan your mood, and track real stress relief.
               </p>
             </div>
           </div>
@@ -331,6 +334,43 @@ export const DailyUpdates: React.FC<DailyUpdatesProps> = ({
           </button>
         </div>
       </section>
+
+      {/* Active 2-Scan Mood Comparison Quick-Resume Strip */}
+      {(() => {
+        const activeSession = loadActiveMoodSession(profile?.userId);
+        if (!activeSession || activeSession.followUpScan) return null;
+        const doneCount = activeSession.checklist.filter((c) => c.completed).length;
+        return (
+          <section
+            aria-label="Active mood comparison session"
+            className="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/30 px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <ClipboardCheck className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <div className="text-xs min-w-0">
+                <p className="font-semibold text-slate-900 dark:text-white">
+                  Scan 1 logged ({activeSession.baselineScan.primaryEmotion}) ·{" "}
+                  <span className="font-mono tabular-nums">
+                    {doneCount}/{activeSession.checklist.length}
+                  </span>{" "}
+                  relief steps done
+                </p>
+                <p className="text-slate-600 dark:text-slate-300">
+                  Ready to take Scan 2 and see your before vs. after mood difference?
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate("scanner")}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer shrink-0"
+            >
+              Take Scan 2
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </section>
+        );
+      })()}
 
       {/* 4-Column Summary Strip */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -858,6 +898,59 @@ export const DailyUpdates: React.FC<DailyUpdatesProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Why Moodverse — Clinical Differentiation */}
+      <section
+        aria-label="Why Moodverse"
+        className="glass-panel rounded-2xl p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            Why Moodverse?
+          </h2>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Designed around measurable relief, not passive tracking
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 p-4 space-y-1.5">
+            <ClipboardCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+            <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+              Before &amp; After Proof
+            </h3>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Scan 1 creates a tailored relief checklist. Scan 2 compares your exact stress drop.
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 p-4 space-y-1.5">
+            <ScanFace className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+            <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+              Self-Training Mood AI
+            </h3>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Reads eyes, facial cues, voice, and text — and adapts to every new photo you capture.
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 p-4 space-y-1.5">
+            <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+              Full Toolkit · 100% Free
+            </h3>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              CBT Lab, 24+ yoga poses, VR rooms, 9 relief games, and voice companions with zero paywalls.
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 p-4 space-y-1.5">
+            <Sun className="h-4 w-4 text-amber-500" />
+            <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+              9 AM &amp; 9 PM Daily Care
+            </h3>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Warm morning encouragement to be happy and evening comfort so you never carry stress to bed.
+            </p>
+          </div>
+        </div>
+      </section>
     </div>
   );
 };

@@ -16,6 +16,8 @@ import {
   Timer,
   Flame,
   ArrowRight,
+  Sun,
+  Moon,
 } from "lucide-react";
 import {
   EmotionLabel,
@@ -41,6 +43,7 @@ interface CareHubProps {
   onDeleteJournal: (id: string) => void;
   reminders: ReminderSettings;
   onUpdateReminders: (settings: ReminderSettings) => void;
+  onSendCarePreview?: (slot: "morning" | "evening") => Promise<boolean>;
 }
 
 type CareTab = "journal" | "yoga" | "reminders";
@@ -272,6 +275,7 @@ export const CareHub: React.FC<CareHubProps> = ({
   onDeleteJournal,
   reminders,
   onUpdateReminders,
+  onSendCarePreview,
 }) => {
   const [activeTab, setActiveTab] = useState<CareTab>("journal");
 
@@ -1164,6 +1168,101 @@ export const CareHub: React.FC<CareHubProps> = ({
                 {reminderFeedback}
               </p>
             )}
+
+            {/* Daily 9:00 AM & 9:00 PM Caring Messages */}
+            <div className="border-t border-slate-200/80 dark:border-slate-800 pt-5 space-y-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Daily 9 AM &amp; 9 PM Caring Messages
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Warm morning encouragement to be happy and evening comfort so you don&apos;t stress out.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                      <Sun className="h-4 w-4 text-amber-500" />
+                      9:00 AM · Be Happy
+                    </span>
+                    <input
+                      type="checkbox"
+                      aria-label="Enable 9 AM morning care"
+                      checked={reminders.morningCareEnabled !== false}
+                      onChange={(e) =>
+                        onUpdateReminders({
+                          ...reminders,
+                          morningCareEnabled: e.target.checked,
+                        })
+                      }
+                      className="h-4 w-4 accent-amber-500 cursor-pointer"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <input
+                      type="time"
+                      aria-label="Morning care message time"
+                      value={reminders.morningTime || "09:00"}
+                      onChange={(e) =>
+                        onUpdateReminders({ ...reminders, morningTime: e.target.value })
+                      }
+                      className="h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs font-mono text-slate-800 dark:text-slate-100"
+                    />
+                    {onSendCarePreview && (
+                      <button
+                        type="button"
+                        onClick={() => void onSendCarePreview("morning")}
+                        className="h-8 px-2.5 rounded-lg border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                      >
+                        Preview
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                      <Moon className="h-4 w-4 text-indigo-500" />
+                      9:00 PM · Don&apos;t Stress
+                    </span>
+                    <input
+                      type="checkbox"
+                      aria-label="Enable 9 PM evening care"
+                      checked={reminders.eveningCareEnabled !== false}
+                      onChange={(e) =>
+                        onUpdateReminders({
+                          ...reminders,
+                          eveningCareEnabled: e.target.checked,
+                        })
+                      }
+                      className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <input
+                      type="time"
+                      aria-label="Evening care message time"
+                      value={reminders.eveningTime || "21:00"}
+                      onChange={(e) =>
+                        onUpdateReminders({ ...reminders, eveningTime: e.target.value })
+                      }
+                      className="h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs font-mono text-slate-800 dark:text-slate-100"
+                    />
+                    {onSendCarePreview && (
+                      <button
+                        type="button"
+                        onClick={() => void onSendCarePreview("evening")}
+                        className="h-8 px-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
+                      >
+                        Preview
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* 100% Free Self-Care & Private Support Card */}

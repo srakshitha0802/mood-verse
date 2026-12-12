@@ -231,13 +231,52 @@ export function stripAndValidateBase64Image(
   return { valid: true, data: stripped };
 }
 
+const ocularBiometricsSchema = z
+  .object({
+    earLeft: z.number().finite().min(0).max(1),
+    earRight: z.number().finite().min(0).max(1),
+    blinkRatePerMin: z.number().finite().min(0).max(120),
+    eyeWide: z.number().finite().min(0).max(1),
+    eyeSquint: z.number().finite().min(0).max(1),
+    browInnerUp: z.number().finite().min(0).max(1),
+    browDown: z.number().finite().min(0).max(1),
+    browOuterUp: z.number().finite().min(0).max(1),
+    cheekSquint: z.number().finite().min(0).max(1),
+    gazeStability: z.number().finite().min(0).max(1),
+    gazeDownward: z.number().finite().min(0).max(1),
+    gazeAversion: z.number().finite().min(0).max(1),
+    eyelidPtosis: z.number().finite().min(0).max(1),
+    browAsymmetry: z.number().finite().min(0).max(1),
+    smileIntensity: z.number().finite().min(0).max(1).optional(),
+    frownTension: z.number().finite().min(0).max(1).optional(),
+    baselineCalibrated: z.boolean().optional(),
+    framesAnalyzed: z.number().int().min(0).max(100000).optional(),
+    trackingConfidence: z.number().finite().min(0).max(100).optional(),
+  })
+  .strict();
+
+const ragMatchSchema = z
+  .object({
+    id: sanitizedString(1, 64),
+    emotion: z.enum(ALLOWED_EMOTIONS),
+    title: sanitizedString(1, 140),
+    source: sanitizedString(1, 120),
+    facsPattern: sanitizedString(1, 160),
+    clinicalSummary: sanitizedString(1, 360),
+    similarity: z.number().finite().min(0).max(100),
+  })
+  .strict();
+
 export const moodScanSchema = z
   .object({
-    modality: z.enum(["camera", "voice", "text"]).default("text"),
+    modality: z.enum(["eyes", "camera", "voice", "text"]).default("text"),
     text: optionalSanitizedString(1500),
     imageBase64: z.string().max(1_600_000).optional(),
+    eyeCropBase64: z.string().max(1_600_000).optional(),
     imageMimeType: z.enum(ALLOWED_IMAGE_MIMES).optional(),
     prosody: prosodySchema.optional(),
+    ocularBiometrics: ocularBiometricsSchema.optional(),
+    ragEvidence: z.array(ragMatchSchema).max(3).optional(),
     localScores: z.array(localScoreSchema).max(6).optional(),
   })
   .strict()
@@ -246,11 +285,13 @@ export const moodScanSchema = z
       Boolean(
         (data.text && data.text.length > 0) ||
           (data.imageBase64 && data.imageBase64.trim().length > 0) ||
-          data.prosody
+          (data.eyeCropBase64 && data.eyeCropBase64.trim().length > 0) ||
+          data.prosody ||
+          data.ocularBiometrics
       ),
     {
       message:
-        "Provide a camera snapshot, voice recording, or reflection text to scan.",
+        "Provide an eye scan, camera snapshot, voice recording, or reflection text to scan.",
     }
   );
 
@@ -266,6 +307,112 @@ export const liveVoiceMessageSchema = z
     modality: z.enum(ALLOWED_MODALITIES).optional(),
     pace: z.enum(ALLOWED_PACES).optional(),
     language: z.enum(ALLOWED_LANGUAGES).optional(),
+  })
+  .strict();
+
+export const safeRecordIdSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9_-]{3,80}$/, "Invalid record identifier.");
+
+export const safeDateKeySchema = z
+  .string()
+  .regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, "Date key must be YYYY-MM-DD.");
+
+export const mongoOcularScanCreateSchema = z
+  .object({
+    id: safeRecordIdSchema.optional(),
+    primaryEmotion: z.enum(ALLOWED_EMOTIONS),
+    scores: z.array(localScoreSchema).min(1).max(6),
+    affect: z
+      .object({
+        valence: z.number().finite().min(0).max(100),
+        arousal: z.number().finite().min(0).max(100),
+        dominance: z.number().finite().min(0).max(100),
+      })
+      .strict(),
+    detectedSignals: z.array(sanitizedString(1, 200)).max(6).default([]),
+    clinicalInsight: sanitizedString(1, 800),
+    recommendedModule: z.enum(ALLOWED_SCAN_MODULES),
+    recommendedTitle: sanitizedString(1, 120),
+    recommendedReason: sanitizedString(1, 320),
+    recommendedGameId: z.enum(ALLOWED_SCAN_GAMES).optional(),
+    engineUsed: sanitizedString(1, 80),
+    modalityUsed: z.enum(["eyes", "camera", "voice", "text"]),
+    ocularBiometrics: ocularBiometricsSchema.optional(),
+    ragEvidence: z.array(ragMatchSchema).max(3).optional(),
+    timestamp: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const mongoOcularCalibrationCreateSchema = z
+  .object({
+    id: safeRecordIdSchema.optional(),
+    emotion: z.enum(ALLOWED_EMOTIONS),
+    features: ocularBiometricsSchema,
+  })
+  .strict();
+
+export const mongoMoodEntryCreateSchema = z
+  .object({
+    id: safeRecordIdSchema.optional(),
+    dateLabel: sanitizedString(1, 40),
+    selectedMood: z.enum(ALLOWED_EMOTIONS),
+    detectedEmotion: z.enum(ALLOWED_EMOTIONS),
+    confidence: z.number().finite().min(0).max(100),
+    note: optionalSanitizedString(1500).default(""),
+    scores: z.array(localScoreSchema).max(6).optional(),
+    recommendedModule: z.enum(ALLOWED_SCAN_MODULES).default("breathing"),
+    timestamp: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const mongoDailyUpdateUpsertSchema = z
+  .object({
+    mood: z.enum(ALLOWED_EMOTIONS),
+    energyLevel: z.number().finite().min(1).max(5),
+    sleepHours: z.number().finite().min(0).max(24),
+    hydrationCups: z.number().finite().min(0).max(20),
+    mindfulMinutes: z.number().finite().min(0).max(600),
+    habits: z.array(sanitizedString(1, 64)).max(10).default([]),
+    intention: optionalSanitizedString(300).default(""),
+    reflection: optionalSanitizedString(1200).default(""),
+  })
+  .strict();
+
+export const mongoJournalEntryCreateSchema = z
+  .object({
+    id: safeRecordIdSchema.optional(),
+    title: sanitizedString(1, 160),
+    content: sanitizedString(1, 5000),
+    gratitude: optionalSanitizedString(600).default(""),
+    emotion: z.enum(ALLOWED_EMOTIONS),
+    confidence: z.number().finite().min(0).max(100),
+    createdAt: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const mongoCbtReframeCreateSchema = z
+  .object({
+    id: safeRecordIdSchema.optional(),
+    automaticThought: sanitizedString(1, 1000),
+    distortion: sanitizedString(1, 80),
+    balancedThought: sanitizedString(1, 1500),
+    distressBefore: z.number().int().min(1).max(10),
+    distressAfter: z.number().int().min(1).max(10),
+    createdAt: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const mongoRewardEventCreateSchema = z
+  .object({
+    id: safeRecordIdSchema,
+    dateKey: safeDateKeySchema,
+    eventType: z.enum(["daily", "milestone", "game"]),
+    points: z.number().int().min(1).max(500),
+    streakDay: z.number().int().min(1).max(3650),
+    label: sanitizedString(1, 120),
+    gameId: z.enum(ALLOWED_SCAN_GAMES).optional(),
+    createdAt: z.number().int().positive().optional(),
   })
   .strict();
 

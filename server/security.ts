@@ -83,7 +83,10 @@ export function createStrictCorsMiddleware(config?: CorsConfig): RequestHandler 
 
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Methods",
+      "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    );
     res.setHeader(
       "Access-Control-Allow-Headers",
       "Content-Type, Authorization, X-Requested-With"
@@ -193,15 +196,15 @@ export function createSecurityHeadersMiddleware(options?: {
 
   const docCsp = [
     "default-src 'self'",
-    // Vite dev preamble requires 'unsafe-inline' in dev; production stays strict for app scripts
+    // Vite dev preamble requires 'unsafe-inline' in dev; production stays strict while permitting MediaPipe WASM/blob loaders
     isProd
-      ? "script-src 'self' https://apis.google.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com"
-      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com",
+      ? "script-src 'self' 'wasm-unsafe-eval' blob: https://apis.google.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://apis.google.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https://*.googleusercontent.com https://images.unsplash.com",
     "media-src 'self' blob: data:",
-    "connect-src 'self' ws: wss: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com",
+    "connect-src 'self' blob: data: ws: wss: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com",
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
