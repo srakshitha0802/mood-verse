@@ -1,4 +1,4 @@
-import {
+import type {
   AffectiveCoordinates,
   ClassMetrics,
   EmotionLabel,
@@ -10,7 +10,7 @@ import {
   MoodDatasetSample,
   MoodScanResult,
   VoiceProsodyMetrics,
-} from "../types";
+} from "../types.ts";
 import {
   DIRECT_EMOTION_ANCHORS,
   EMOTION_VAD_CENTROIDS,
@@ -18,7 +18,7 @@ import {
   NEGATED_REVERSAL_MAP,
   NRC_VAD_LEXICON,
   RAVDESS_PROSODY_CENTROIDS,
-} from "./moodDatasets";
+} from "./moodDatasets.ts";
 
 export const MOOD_CLASSES: EmotionLabel[] = [
   "Calm",

@@ -1,10 +1,15 @@
 node_modules
 dist
+dev-dist
 .git
+.aistudio
 .env
 .env.*
 !.env.example
 tests
+e2e
+expo-app
+deploy
 playwright-report
 test-results
 *.log

@@ -1,0 +1,20 @@
+version: 1.0
+runtime: nodejs22
+build:
+  commands:
+    build:
+      - npm ci
+      - npm run build
+run:
+  runtime-version: 22
+  command: NODE_ENV=production node server.ts
+  network:
+    port: 3000
+    env: PORT
+  env:
+    - name: NODE_ENV
+      value: production
+    - name: STRICT_X_FRAME_OPTIONS
+      value: "true"
+    - name: MONGODB_DB_NAME
+      value: moodverse

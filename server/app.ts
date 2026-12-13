@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import express from "express";
 import type http from "http";
 import { WebSocketServer, WebSocket } from "ws";
@@ -53,6 +54,8 @@ import {
   createMongoStoreAdapter,
   type MongoStoreAdapter,
 } from "./mongodb.ts";
+import { handleMcpRequest } from "./mcp.ts";
+import { analyzeClinicalFacialOcularCues } from "../src/utils/ocularNeuralEngine.ts";
 import {
   AURA_CHAT_SYSTEM_INSTRUCTION,
   buildVoiceSystemInstruction,
@@ -266,6 +269,30 @@ export function createApp(options: CreateAppOptions = {}) {
   ]);
   const requireAdmin = requireAuth(tokenVerifier, ["admin"]);
 
+  // Short-TTL in-memory response cache to avoid duplicate Gemini token spend on retries
+  const aiResponseCache = new Map<string, { expiresAt: number; payload: unknown }>();
+  const getCachedAi = <T>(key: string): T | null => {
+    const entry = aiResponseCache.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      aiResponseCache.delete(key);
+      return null;
+    }
+    return entry.payload as T;
+  };
+  const setCachedAi = (key: string, payload: unknown, ttlMs = 90_000) => {
+    if (aiResponseCache.size > 150) {
+      const oldestKey = aiResponseCache.keys().next().value;
+      if (oldestKey) aiResponseCache.delete(oldestKey);
+    }
+    aiResponseCache.set(key, { expiresAt: Date.now() + ttlMs, payload });
+  };
+  const hashCacheKey = (uid: string, route: string, data: unknown) =>
+    crypto
+      .createHash("sha256")
+      .update(`${uid}:${route}:${JSON.stringify(data)}`)
+      .digest("hex");
+
   // Tiered Sliding-Window Rate Limiters
   const aiRateLimit = createRateLimiter({
     keyPrefix: "ai",
@@ -395,6 +422,20 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   );
 
+  // Authenticated Model Context Protocol (MCP) JSON-RPC 2.0 endpoint (0 LLM tokens)
+  app.post(
+    "/api/mcp",
+    requireMemberOrAdmin,
+    aiRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      if (!req.user) {
+        return res.status(401).json({ error: "Authentication required." });
+      }
+      const outcome = await handleMcpRequest(req.body, req.user, mongoStore);
+      return res.status(outcome.status).json(outcome.body);
+    }
+  );
+
   // Aura AI Companion Chat endpoint
   app.post(
     "/api/aura/chat",
@@ -417,7 +458,7 @@ export function createApp(options: CreateAppOptions = {}) {
           role: "user" | "model";
           parts: Array<{ text: string }>;
         }> = [];
-        for (const raw of messages.slice(-16)) {
+        for (const raw of messages.slice(-8)) {
           const text = raw.text;
           if (!text) continue;
           const role: "user" | "model" =
@@ -458,8 +499,10 @@ export function createApp(options: CreateAppOptions = {}) {
           model: "gemini-4-hydrogen",
           contents: normalized,
           config: {
+            maxOutputTokens: 420,
+            thinkingConfig: { thinkingBudget: 0 },
             systemInstruction: `${AURA_CHAT_SYSTEM_INSTRUCTION}${modalityNote}${
-              contextNote ? `\n\nCurrent session context: ${contextNote}` : ""
+              contextNote ? `\n\nContext: ${contextNote}` : ""
             }`,
           },
         });
@@ -504,31 +547,19 @@ export function createApp(options: CreateAppOptions = {}) {
         const ai = getGeminiClient();
         const response = await generateContentResilient(ai, {
           model: "gemini-4-hydrogen",
-          contents: `Help gently reframe this automatic distressing thought using warm, realistic Cognitive Behavioral Therapy (CBT):
-Automatic thought: "${automaticThought}"
-${selectedDistortion ? `User-selected thinking pattern: ${selectedDistortion}` : ""}`,
+          contents: `CBT reframe for: "${automaticThought}"${selectedDistortion ? ` (pattern: ${selectedDistortion})` : ""}`,
           config: {
+            maxOutputTokens: 300,
+            thinkingConfig: { thinkingBudget: 0 },
             systemInstruction:
-              "You are a warm, evidence-based CBT practitioner. Provide a compassionate, realistic (never toxically positive) balanced counter-thought, identify the primary cognitive distortion concisely, and offer one brief somatic grounding cue.",
+              "Warm, realistic CBT practitioner. Return concise JSON: detectedDistortion, first-person balancedThought ('I...'), and 1-sentence somatic groundingCue.",
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                detectedDistortion: {
-                  type: Type.STRING,
-                  description:
-                    "Name of the primary cognitive distortion (e.g., Catastrophizing, All-or-Nothing Thinking, Mind Reading, Fortune Telling, Should Statements, Emotional Reasoning).",
-                },
-                balancedThought: {
-                  type: Type.STRING,
-                  description:
-                    "A warm, realistic, evidence-grounded balanced reframe in first-person ('I...') that acknowledges difficulty while reducing distortion.",
-                },
-                groundingCue: {
-                  type: Type.STRING,
-                  description:
-                    "One brief 1-sentence grounding reminder for the body or breath.",
-                },
+                detectedDistortion: { type: Type.STRING },
+                balancedThought: { type: Type.STRING },
+                groundingCue: { type: Type.STRING },
               },
               required: [
                 "detectedDistortion",
@@ -617,38 +648,29 @@ ${selectedDistortion ? `User-selected thinking pattern: ${selectedDistortion}` :
           timeOfDay,
         } = parsedInput.data;
 
+        const uid = (req as AuthenticatedRequest).user?.uid || "anon";
+        const planCacheKey = hashCacheKey(uid, "plan", parsedInput.data);
+        const cachedPlan = getCachedAi<Record<string, unknown>>(planCacheKey);
+        if (cachedPlan) {
+          return res.json(cachedPlan);
+        }
+
         const ai = getGeminiClient();
         const response = await generateContentResilient(ai, {
           model: "gemini-4-hydrogen",
-          contents: `Create a warm, evidence-based 3-step personal wellness reset plan for right now.
-Current Context:
-- Time of day: ${timeOfDay || "today"}
-- Current mood: ${mood || "Calm"}
-- Recent sleep: ${sleepHours !== undefined ? `${sleepHours} hours` : "not logged"}
-- Energy level: ${energyLevel !== undefined ? `${energyLevel}/5` : "not logged"}
-- Daily habits completed: ${habitsCount ?? 0}
-- Personal wellness goal: ${wellnessGoal || "Build calm daily habits"}
-${recentDistortion ? `- Recent CBT thinking trap noticed: ${recentDistortion}` : ""}
-
-Return exactly 3 short, practical steps mapped to Moodverse modules:
-- Allowed targetModule values: "breathing", "voice", "aura", "psychology", "vr", "games", "soundscapes", "care"
-- Include at least one "games" step with recommendedGameId from: "meadow" (cozy squishy stress bubbles & lanterns), "kintsugi" (3D pottery & golden healing), "origami" (prism light paper puzzle), "turbo" (uplifting 3D kart energy boost), "mochi" (cozy sky cafe), "lumina" (constellation harp).`,
+          contents: `3-step reset plan | time=${timeOfDay || "today"} mood=${mood || "Calm"} sleep=${sleepHours ?? "?"}h energy=${energyLevel ?? "?"}/5 habits=${habitsCount ?? 0} goal="${wellnessGoal || "Calm habits"}"${recentDistortion ? ` trap=${recentDistortion}` : ""}
+Modules: breathing|voice|aura|psychology|vr|games|soundscapes|care. Include >=1 "games" step (meadow|kintsugi|origami|turbo|mochi|lumina).`,
           config: {
+            maxOutputTokens: 450,
+            thinkingConfig: { thinkingBudget: 0 },
             systemInstruction:
-              "You are a warm clinical-psychology-informed wellness coach. Generate a concise, grounded, human 3-step reset protocol with realistic durations (2 to 10 minutes). Avoid clichés and toxic positivity.",
+              "Warm clinical-psychology wellness coach. Return a concise 3-step protocol (2-10 min each) avoiding toxic positivity.",
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                headline: {
-                  type: Type.STRING,
-                  description: "Short calm title for today's reset plan (5 to 9 words).",
-                },
-                focusAffirmation: {
-                  type: Type.STRING,
-                  description:
-                    "One grounding, compassionate 1-sentence reminder tailored to the user's current state.",
-                },
+                headline: { type: Type.STRING },
+                focusAffirmation: { type: Type.STRING },
                 steps: {
                   type: Type.ARRAY,
                   items: {
@@ -705,6 +727,7 @@ Return exactly 3 short, practical steps mapped to Moodverse modules:
           });
         }
 
+        setCachedAi(planCacheKey, parsed);
         return res.json(parsed);
       } catch (err: unknown) {
         console.error("[Aura Plan Error]", err);
@@ -749,6 +772,13 @@ Return exactly 3 short, practical steps mapped to Moodverse modules:
         const hasEyeCrop = Boolean(
           eyeCropBase64 && eyeCropBase64.trim().length > 0
         );
+        const uid = (req as AuthenticatedRequest).user?.uid || "anon";
+        const scanCacheKey = hashCacheKey(uid, "mood-scan", parsedInput.data);
+        const cachedScan = getCachedAi<Record<string, unknown>>(scanCacheKey);
+        if (cachedScan) {
+          return res.json({ ...cachedScan, timestamp: Date.now() });
+        }
+
         const parts: Array<
           | { text: string }
           | { inlineData: { mimeType: string; data: string } }
@@ -767,7 +797,11 @@ Return exactly 3 short, practical steps mapped to Moodverse modules:
           });
         }
 
-        if (hasEyeCrop && eyeCropBase64) {
+        // Skip sending redundant second image crop to Gemini when full image + high-confidence MediaPipe telemetry are already present
+        const skipRedundantEyeCrop =
+          hasImage &&
+          Boolean(ocularBiometrics && (ocularBiometrics.trackingConfidence ?? 0) >= 65);
+        if (hasEyeCrop && eyeCropBase64 && !skipRedundantEyeCrop) {
           const validatedEyeCrop = stripAndValidateBase64Image(eyeCropBase64);
           if (!validatedEyeCrop.valid) {
             return res.status(400).json({ error: validatedEyeCrop.reason });
@@ -783,87 +817,44 @@ Return exactly 3 short, practical steps mapped to Moodverse modules:
         const localHint =
           Array.isArray(localScores) && localScores.length > 0
             ? localScores
-                .map((s) => `${s.emotion}: ${Math.round(s.confidence)}%`)
-                .join(", ")
-            : "Not provided";
+                .map((s) => `${s.emotion}:${Math.round(s.confidence)}%`)
+                .join(",")
+            : "none";
 
         const prosodySummary = prosody
-          ? `Pitch: ${Math.round(prosody.pitchHz ?? 0)} Hz, Energy RMS: ${Math.round(
+          ? `Pitch=${Math.round(prosody.pitchHz ?? 0)}Hz RMS=${Math.round(
               prosody.energyRms ?? 0
-            )}%, Cadence ZCR: ${Math.round(
-              prosody.cadenceZcr ?? 0
-            )}%, Brightness: ${Math.round(prosody.brightnessHz ?? 0)} Hz`
-          : "Not provided";
+            )}% ZCR=${Math.round(prosody.cadenceZcr ?? 0)}% Bright=${Math.round(
+              prosody.brightnessHz ?? 0
+            )}Hz`
+          : "none";
 
-        const ocularSummary = ocularBiometrics
-          ? `EAR-L/R: ${ocularBiometrics.earLeft.toFixed(2)}/${ocularBiometrics.earRight.toFixed(
-              2
-            )}, Blink Rate: ${ocularBiometrics.blinkRatePerMin.toFixed(
-              1
-            )}/min, AU5 EyeWide: ${Math.round(
-              ocularBiometrics.eyeWide * 100
-            )}%, AU7 EyeSquint: ${Math.round(
-              ocularBiometrics.eyeSquint * 100
-            )}%, AU1 BrowInnerUp: ${Math.round(
-              ocularBiometrics.browInnerUp * 100
-            )}%, AU4 BrowDown: ${Math.round(
-              ocularBiometrics.browDown * 100
-            )}%, AU2 BrowOuterUp: ${Math.round(
-              ocularBiometrics.browOuterUp * 100
-            )}%, AU6 Duchenne CheekSquint: ${Math.round(
-              ocularBiometrics.cheekSquint * 100
-            )}%, AU12 Smile: ${Math.round(
-              (ocularBiometrics.smileIntensity ?? 0) * 100
-            )}%, AU15/23 Frown/Tension: ${Math.round(
-              (ocularBiometrics.frownTension ?? 0) * 100
-            )}%, Gaze Stability: ${Math.round(
-              ocularBiometrics.gazeStability * 100
-            )}%, Downward Gaze: ${Math.round(
-              ocularBiometrics.gazeDownward * 100
-            )}%, Gaze Aversion: ${Math.round(
-              ocularBiometrics.gazeAversion * 100
-            )}%, AU43 Eyelid Ptosis: ${Math.round(
-              ocularBiometrics.eyelidPtosis * 100
-            )}%, Periorbital Asymmetry: ${Math.round(
-              ocularBiometrics.browAsymmetry * 100
-            )}%, Baseline Calibrated: ${ocularBiometrics.baselineCalibrated ? "Yes" : "No"}`
-          : "Not provided";
+        const clinicalObs = ocularBiometrics
+          ? analyzeClinicalFacialOcularCues(ocularBiometrics)
+          : null;
+        const ocularSummary = clinicalObs
+          ? clinicalObs.compactTelemetryLine
+          : "none";
 
         const ragSummary =
           Array.isArray(ragEvidence) && ragEvidence.length > 0
             ? ragEvidence
                 .map(
                   (doc, i) =>
-                    `${i + 1}. [${doc.emotion} · ${Math.round(doc.similarity)}% cosine match] ${doc.title} (${doc.source}) — FACS: ${doc.facsPattern} — ${doc.clinicalSummary}`
+                    `${i + 1}.[${doc.emotion} ${Math.round(doc.similarity)}%] ${doc.title} (${doc.facsPattern})`
                 )
-                .join("\n")
-            : "Not provided";
+                .join(" | ")
+            : "none";
 
         const isEyesModality = modality === "eyes";
 
         parts.push({
-          text: `Analyze the user's current emotional state for Moodverse Mood Scanner using Multimodal Vision + Retrieval-Augmented Generation (RAG).
-Scan modality: ${modality}
-User reflection / spoken transcript: ${cleanText ? `"${cleanText}"` : "(none provided)"}
-Vocal prosody metrics (RAVDESS-mapped): ${prosodySummary}
-Periocular & Facial FACS Biometrics (MediaPipe 478-landmark + 52 ARKit blendshapes): ${ocularSummary}
-${
-  isEyesModality
-    ? `Experimental local ocular model prior (trained on a synthetic feature benchmark — NOT validated on real human emotion datasets; rely on direct visual inspection and user text first): ${localHint}`
-    : `Local trained text + prosody ensemble prior: ${localHint}`
-}
-Retrieved Synthetic FACS Reference Profiles (Top-3 Cosine Similarity Matches — hand-authored reference templates, not real patient records):
-${ragSummary}
-
-Instructions:
-1. ${
-            isEyesModality
-              ? "VISUAL-FIRST OCULAR & PERIOCULAR VERIFICATION: Inspect the attached full face image AND zoomed periocular eye crop directly FIRST before trusting raw landmark averages. Real webcam lighting, glasses, almond eyes, and laptop camera angles can skew raw landmark ratios—trust what you genuinely observe! Specifically distinguish: Happy (AU6 cheek crinkles + AU12 warm smile), Calm (soft relaxed lids, neutral relaxed brow, steady gentle gaze), Stressed (AU4 furrowed brow + AU7 squint/jaw/lip tension), Anxious (AU1+AU2+AU5 wide/vigilant eyes or darting/tense brow), Sad (AU1 oblique inner-brow raise + AU15 downward lip corners + soft moist/downward gaze), Burnout (AU43 heavy drooping eyelids + flat depleted gaze + low muscle tone). Never make medical diagnoses, judge identity/age, or present outputs as clinically validated."
-              : "If an image is attached, observe visible Facial Action Coding System (FACS) micro-expression cues directly FIRST (Happy: AU6/AU12 genuine smile; Calm: soft relaxed brow & lids; Stressed: AU4 brow furrow & lip/jaw tension; Anxious: AU1+AU5 wide vigilant eyes & nervous brow; Sad: AU1 inner-brow sadness lift & AU15 downward corners; Burnout: AU43 heavy lids & flat low-energy expression). Never judge identity, age, or medical diagnosis. If text is provided, strictly honor negations (e.g. 'not happy' is Sad, 'not stressed anymore' is Calm)."
-          }
-2. Cross-reference your visual inspection with the retrieved reference profiles, periocular biometrics, vocal prosody, and user text to produce relative model scores across EXACTLY these 6 emotions summing to 100 (exploratory relative scores, not calibrated clinical probabilities): Calm, Happy, Stressed, Anxious, Sad, Burnout.
-3. Estimate Russell Circumplex affective coordinates (0-100): valence (pleasantness), arousal (energy/activation), dominance (sense of control/agency).
-4. Recommend one primary Moodverse module ("breathing", "voice", "aura", "psychology", "vr", "games", "soundscapes", "care"), one relief game ("meadow", "origami", "turbo", "kintsugi", "mochi", "lumina", "strawberry", "bubbles", "starlight"), AND a 3-to-4 step recommendedChecklist of specific Moodverse activities tailored to reduce stress and shift this exact mood before a follow-up scan.`,
+          text: `MoodScan(${modality}) text=${cleanText ? `"${cleanText}"` : "none"}
+Prosody: ${prosodySummary}
+FACS/Ocular: ${ocularSummary}
+LocalPrior(${isEyesModality ? "synthetic-ocular" : "text-prosody"}): ${localHint}
+RAG: ${ragSummary}
+Rules: 1) Inspect image FACS cues FIRST (Duchenne AU6+AU12=Happy vs masked smile; AU1+M64+AU15=Sad; AU4+AU7=Stressed; AU5+saccades=Anxious; AU43 ptosis=Burnout; relaxed=Calm). Honor text negations. Non-diagnostic. 2) Return 6 integer scores summing to 100, Russell affect (0-100), 2-4 detectedSignals, <=4 actionUnits, 2-sentence clinicalInsight, recommendedModule, recommendedGameId, and 3-step recommendedChecklist.`,
         });
 
         const ai = getGeminiClient();
@@ -871,21 +862,17 @@ Instructions:
           model: "gemini-4-hydrogen",
           contents: [{ role: "user", parts }],
           config: {
+            maxOutputTokens: 650,
+            thinkingConfig: { thinkingBudget: 0 },
             systemInstruction:
-              "You are Moodverse's empathetic affective computing and ocular micro-expression engine using periocular FACS cues (AU1, AU2, AU4, AU5, AU6, AU7, AU43), eye-gaze dynamics, Russell's Circumplex (Valence-Arousal-Dominance), and wellness triage. Keep insights warm, concise, grounded, and non-diagnostic; frame emotion outputs as relative exploratory signals rather than confirmed diagnoses.",
+              "Moodverse clinician-informed affective & periocular FACS analyzer (AU1,2,4,5,6,7,12,15,43). Distinguish Duchenne joy vs masked smiles, Veraguth Omega sadness, stress, anxiety, burnout, calm. Warm, concise, non-diagnostic relative signals.",
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                primaryEmotion: {
-                  type: Type.STRING,
-                  description:
-                    "Exact label: Calm, Happy, Stressed, Anxious, Sad, or Burnout",
-                },
+                primaryEmotion: { type: Type.STRING },
                 scores: {
                   type: Type.OBJECT,
-                  description:
-                    "Relative integer model scores (0-100) summing to 100 (exploratory signals, not calibrated probabilities)",
                   properties: {
                     Calm: { type: Type.INTEGER },
                     Happy: { type: Type.INTEGER },
@@ -915,12 +902,9 @@ Instructions:
                 detectedSignals: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
-                  description: "2 to 4 concise observed ocular, emotional, vocal, or visual cues",
                 },
                 actionUnits: {
                   type: Type.ARRAY,
-                  description:
-                    "When an image or ocular biometrics are attached: up to 4 FACS Action Units (prioritize AU1, AU2, AU4, AU5, AU6, AU7, AU43)",
                   items: {
                     type: Type.OBJECT,
                     properties: {
@@ -932,43 +916,21 @@ Instructions:
                     required: ["code", "name", "intensity", "cue"],
                   },
                 },
-                clinicalInsight: {
-                  type: Type.STRING,
-                  description:
-                    "2 warm, empathetic, non-diagnostic sentences summarizing the scan",
-                },
-                recommendedModule: {
-                  type: Type.STRING,
-                  description:
-                    "One of: breathing, voice, aura, psychology, vr, games, soundscapes, care",
-                },
+                clinicalInsight: { type: Type.STRING },
+                recommendedModule: { type: Type.STRING },
                 recommendedTitle: { type: Type.STRING },
                 recommendedReason: { type: Type.STRING },
-                recommendedGameId: {
-                  type: Type.STRING,
-                  description:
-                    "One of: meadow, origami, turbo, kintsugi, mochi, lumina, strawberry, bubbles, starlight",
-                },
+                recommendedGameId: { type: Type.STRING },
                 recommendedChecklist: {
                   type: Type.ARRAY,
-                  description:
-                    "3 to 4 concrete Moodverse relief actions the user can complete before taking a follow-up comparison scan",
                   items: {
                     type: Type.OBJECT,
                     properties: {
                       title: { type: Type.STRING },
                       subtitle: { type: Type.STRING },
                       durationMin: { type: Type.INTEGER },
-                      targetModule: {
-                        type: Type.STRING,
-                        description:
-                          "One of: breathing, voice, aura, psychology, vr, games, soundscapes, care",
-                      },
-                      targetGameId: {
-                        type: Type.STRING,
-                        description:
-                          "Optional game id when targetModule is games",
-                      },
+                      targetModule: { type: Type.STRING },
+                      targetGameId: { type: Type.STRING },
                     },
                     required: ["title", "subtitle", "durationMin", "targetModule"],
                   },
@@ -1188,6 +1150,7 @@ Instructions:
             });
         }
 
+        setCachedAi(scanCacheKey, finalScanPayload);
         return res.json(finalScanPayload);
       } catch (err: unknown) {
         console.error("[Mood Scanner Error]", err);

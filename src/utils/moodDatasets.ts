@@ -1,4 +1,4 @@
-import { EmotionLabel, MoodDatasetSample } from "../types";
+import type { EmotionLabel, MoodDatasetSample } from "../types.ts";
 
 export interface DatasetPackInfo {
   id: string;

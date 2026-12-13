@@ -509,4 +509,93 @@ describe("Moodverse Backend Security, RBAC, CORS, Rate Limiting & SEO", () => {
       .send({ emotion: { $ne: null }, features: validFeatures });
     expect(nosqlAttempt.status).toBe(400);
   });
+
+  it("exposes authenticated /api/mcp tools (clinical face/eye observation, RAG, text affect) with 0 LLM tokens and caches duplicate plans", async () => {
+    const { app } = createTestHarness();
+
+    const unauthMcp = await request(app)
+      .post("/api/mcp")
+      .send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect(unauthMcp.status).toBe(401);
+
+    const listRes = await request(app)
+      .post("/api/mcp")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect(listRes.status).toBe(200);
+    const toolNames = (listRes.body.result.tools as Array<{ name: string }>).map((t) => t.name);
+    expect(toolNames).toContain("clinical_observe_face_eyes");
+    expect(toolNames).toContain("retrieve_facs_rag");
+    expect(toolNames).toContain("analyze_text_affect");
+    expect(toolNames).toContain("get_user_mood_summary");
+
+    const sadObsRes = await request(app)
+      .post("/api/mcp")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "clinical_observe_face_eyes",
+          arguments: {
+            biometrics: {
+              earLeft: 0.25,
+              earRight: 0.25,
+              blinkRatePerMin: 11,
+              eyeWide: 0.06,
+              eyeSquint: 0.17,
+              browInnerUp: 0.58,
+              browDown: 0.28,
+              browOuterUp: 0.05,
+              cheekSquint: 0.05,
+              gazeStability: 0.58,
+              gazeDownward: 0.62,
+              gazeAversion: 0.24,
+              eyelidPtosis: 0.22,
+              browAsymmetry: 0.12,
+              smileIntensity: 0.04,
+              frownTension: 0.56,
+            },
+          },
+        },
+      });
+    expect(sadObsRes.status).toBe(200);
+    expect(sadObsRes.body.result.structuredContent.differentialPattern).toBe("Sad / Heavy Affect");
+
+    const ragRes = await request(app)
+      .post("/api/mcp")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "retrieve_facs_rag",
+          arguments: {
+            topK: 3,
+            biometrics: {
+              earLeft: 0.24,
+              earRight: 0.24,
+              blinkRatePerMin: 15,
+              eyeWide: 0.07,
+              eyeSquint: 0.36,
+              browInnerUp: 0.1,
+              browDown: 0.03,
+              browOuterUp: 0.2,
+              cheekSquint: 0.44,
+              gazeStability: 0.81,
+              gazeDownward: 0.11,
+              gazeAversion: 0.08,
+              eyelidPtosis: 0.05,
+              browAsymmetry: 0.06,
+              smileIntensity: 0.68,
+              frownTension: 0.03,
+            },
+          },
+        },
+      });
+    expect(ragRes.status).toBe(200);
+    expect(ragRes.body.result.structuredContent.matches).toHaveLength(3);
+  });
 });

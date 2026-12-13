@@ -70,4 +70,21 @@ describe("SEO Metadata, Structured Data & WCAG AA Contrast QA", () => {
     // Dark mode muted label slate-300 (#cbd5e1) on dark surface (#18132c)
     expect(computeContrastRatio("#cbd5e1", "#18132c")).toBeGreaterThanOrEqual(4.5);
   });
+
+  it("ensures embedded HTML games contain zero inline executable scripts (strict CSP compatibility)", () => {
+    const gamesDir = path.resolve(process.cwd(), "public", "games");
+    const htmlFiles = fs.readdirSync(gamesDir).filter((f) => f.endsWith(".html"));
+    expect(htmlFiles.length).toBeGreaterThanOrEqual(4);
+
+    for (const file of htmlFiles) {
+      const content = fs.readFileSync(path.join(gamesDir, file), "utf8");
+      // Any <script ...> without a src attribute would violate production CSP (no 'unsafe-inline')
+      const inlineScripts = content.match(/<script(?![^>]*\bsrc=)[^>]*>/gi) || [];
+      expect(inlineScripts, `${file} contains inline script`).toEqual([]);
+      const externalScript = content.match(/<script[^>]*src="(\/games\/[^"]+\.js)"[^>]*>/i);
+      expect(externalScript, `${file} missing external game script`).not.toBeNull();
+      const jsPath = path.resolve(process.cwd(), "public", externalScript![1].replace(/^\//, ""));
+      expect(fs.existsSync(jsPath), `${jsPath} should exist`).toBe(true);
+    }
+  });
 });

@@ -13,6 +13,8 @@ import {
   SYNTHETIC_OCULAR_TOTAL_SAMPLES,
 } from "../../src/utils/ocularDataset";
 import {
+  analyzeClinicalFacialOcularCues,
+  biometricsToVector,
   buildLocalOcularScanResult,
   clearPersonalCalibrationSamples,
   clearValidatedProductionOcularModel,
@@ -673,5 +675,39 @@ describe("Phase 1 Ocular AI/ML Foundation — Scientific Integrity & Software Co
       },
     };
     expect(moodScanSchema.safeParse(invalidExtraField).success).toBe(false);
+  });
+
+  it("performs clinician-style 4-zone facial/ocular differential observation (Duchenne joy, masked smile, sadness, anxiety, fatigue) on 28D vectors", () => {
+    const happyPreset = OCULAR_BENCHMARK_PRESETS.find((p) => p.emotion === "Happy")!.biometrics;
+    const sadPreset = OCULAR_BENCHMARK_PRESETS.find((p) => p.emotion === "Sad")!.biometrics;
+    const anxiousPreset = OCULAR_BENCHMARK_PRESETS.find((p) => p.emotion === "Anxious")!.biometrics;
+    const burnoutPreset = OCULAR_BENCHMARK_PRESETS.find((p) => p.emotion === "Burnout")!.biometrics;
+
+    expect(biometricsToVector(happyPreset).length).toBe(28);
+
+    const happyObs = analyzeClinicalFacialOcularCues(happyPreset);
+    expect(happyObs.duchenneAuthenticity).toBe("genuine");
+    expect(happyObs.differentialPattern).toBe("Happy (Duchenne)");
+    expect(happyObs.findings.length).toBe(4);
+
+    const maskedSmileObs = analyzeClinicalFacialOcularCues({
+      ...sadPreset,
+      smileIntensity: 0.62,
+      cheekSquint: 0.06,
+      browInnerUp: 0.42,
+      gazeDownward: 0.45,
+    });
+    expect(maskedSmileObs.duchenneAuthenticity).toBe("masked_or_polite");
+    expect(maskedSmileObs.differentialPattern).toBe("Masked / Polite Smile");
+
+    const sadObs = analyzeClinicalFacialOcularCues(sadPreset);
+    expect(sadObs.differentialPattern).toBe("Sad / Heavy Affect");
+    expect(sadObs.sadnessMarkerCount).toBeGreaterThanOrEqual(2);
+
+    const anxiousObs = analyzeClinicalFacialOcularCues(anxiousPreset);
+    expect(anxiousObs.differentialPattern).toBe("Anxious Vigilance");
+
+    const fatigueObs = analyzeClinicalFacialOcularCues(burnoutPreset);
+    expect(fatigueObs.differentialPattern).toBe("Fatigue / Ptosis");
   });
 });

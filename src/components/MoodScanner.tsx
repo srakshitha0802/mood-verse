@@ -770,7 +770,7 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
       ctx.scale(-1, 1);
     }
     ctx.drawImage(video, 0, 0, w, h);
-    return canvas.toDataURL("image/jpeg", 0.84);
+    return canvas.toDataURL("image/jpeg", 0.72);
   };
 
   // Handle photo file upload, downscale cleanly to 512px canvas, and extract ocular landmarks.
@@ -798,7 +798,7 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.74);
         setCapturedPreview(dataUrl);
         setCapturedMime("image/jpeg");
 
@@ -1121,7 +1121,10 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
             modality === "camera" || modality === "eyes"
               ? imageDataUrl ?? undefined
               : undefined,
-          eyeCropBase64: modality === "eyes" ? eyeCropUrl ?? undefined : undefined,
+          eyeCropBase64:
+            modality === "eyes" && !(imageDataUrl && (stableOcular?.trackingConfidence ?? 0) >= 65)
+              ? eyeCropUrl ?? undefined
+              : undefined,
           imageMimeType:
             modality === "camera" || modality === "eyes" ? capturedMime : undefined,
           prosody: modality === "voice" ? voiceProsody ?? undefined : undefined,

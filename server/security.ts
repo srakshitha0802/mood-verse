@@ -196,16 +196,16 @@ export function createSecurityHeadersMiddleware(options?: {
 
   const docCsp = [
     "default-src 'self'",
-    // Vite dev preamble requires 'unsafe-inline' in dev; production stays strict while permitting MediaPipe WASM/blob loaders
+    // Vite dev preamble requires 'unsafe-inline' in dev; production stays strict while permitting MediaPipe WASM/blob loaders & Firebase Auth/Analytics
     isProd
-      ? "script-src 'self' 'wasm-unsafe-eval' blob: https://apis.google.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com"
-      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://apis.google.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com",
+      ? "script-src 'self' 'wasm-unsafe-eval' blob: https://apis.google.com https://www.gstatic.com https://www.googletagmanager.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://apis.google.com https://www.gstatic.com https://www.googletagmanager.com https://cdnjs.cloudflare.com https://cdn.tailwindcss.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: blob: https://*.googleusercontent.com https://images.unsplash.com",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://images.unsplash.com https://www.googletagmanager.com https://*.google-analytics.com",
     "media-src 'self' blob: data:",
-    "connect-src 'self' blob: data: ws: wss: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com",
-    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+    "connect-src 'self' blob: data: ws: wss: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.gstatic.com https://www.googletagmanager.com https://*.google-analytics.com https://analytics.google.com",
+    "frame-src 'self' https://*.firebaseapp.com https://*.web.app https://accounts.google.com https://*.google.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",

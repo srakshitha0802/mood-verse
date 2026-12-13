@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ShieldCheck,
   Mic,
@@ -15,6 +15,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import {
+  consumeGoogleRedirectResult,
   createAccountWithEmail,
   sendPasswordReset,
   signInWithEmail,
@@ -36,12 +37,30 @@ function mapFirebaseAuthError(err: unknown): string {
     typeof err === "object" && err !== null && "code" in err
       ? String((err as { code: unknown }).code)
       : "";
+  const msg = err instanceof Error ? err.message : "";
+  const currentHost =
+    typeof window !== "undefined" ? window.location.hostname : "this domain";
 
   switch (code) {
     case "auth/popup-closed-by-user":
       return "Sign-in window was closed. Tap below whenever you're ready.";
+    case "auth/cancelled-popup-request":
+      return "Another sign-in popup was already open. Please tap Continue with Google once more.";
     case "auth/popup-blocked":
-      return "Pop-up was blocked. Please allow pop-ups and try again.";
+      return "Pop-up was blocked by your browser. Redirecting to Google Sign-In or allow pop-ups and try again.";
+    case "auth/unauthorized-domain":
+      return `Domain '${currentHost}' is not yet authorized in Firebase Authentication. Add '${currentHost}' in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+    case "auth/configuration-not-found":
+      return "Firebase Authentication is not enabled yet for this project. Open Firebase Console -> Authentication -> Get started, and enable Email/Password & Google providers.";
+    case "auth/operation-not-allowed":
+      return "This sign-in provider is not yet enabled in Firebase Console -> Authentication -> Sign-in method (enable Email/Password and Google).";
+    case "auth/account-exists-with-different-credential":
+      return "An account already exists with this email using a different sign-in method. Sign in with your original method instead.";
+    case "auth/invalid-api-key":
+    case "auth/api-key-not-valid.-please-pass-a-valid-api-key.":
+      return "Firebase API key configuration does not match this project. Check firebase-applet-config.json.";
+    case "auth/user-disabled":
+      return "This account has been disabled. Contact support if this is unexpected.";
     case "auth/email-already-in-use":
       return "An account with this email already exists. Switch to Sign In.";
     case "auth/invalid-email":
@@ -54,14 +73,13 @@ function mapFirebaseAuthError(err: unknown): string {
       return "Incorrect email or password. Double-check your details or create a new account.";
     case "auth/too-many-requests":
       return "Too many attempts right now. Please wait a moment and try again.";
-    case "auth/operation-not-allowed":
-      return "Email & Password sign-in is not yet enabled in Firebase Authentication. You can continue with Google right now.";
     case "auth/network-request-failed":
-      return "No internet connection detected. Check your network and try again.";
+      return "Network error reaching Firebase Auth. Check your internet connection or ad/tracker blocker and try again.";
     default:
-      return err instanceof Error
-        ? err.message
-        : "Unable to complete sign-in right now. Please try again.";
+      if (msg.includes("CONFIGURATION_NOT_FOUND")) {
+        return "Firebase Authentication is not enabled yet for this project. Open Firebase Console -> Authentication -> Get started, and enable Email/Password & Google providers.";
+      }
+      return msg || "Unable to complete sign-in right now. Please try again.";
   }
 }
 
@@ -79,6 +97,18 @@ export const AuthScreen: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    consumeGoogleRedirectResult().catch((err: unknown) => {
+      if (active && err) {
+        setErrorMsg(mapFirebaseAuthError(err));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const isEmbeddedWebView =
     typeof window !== "undefined" &&
@@ -586,7 +616,7 @@ export const AuthScreen: React.FC = () => {
               <>
                 <div className="relative flex items-center py-0.5">
                   <div className="flex-1 border-t border-slate-200" />
-                  <span className="px-3 text-xs text-slate-400">or</span>
+                  <span className="px-3 text-xs text-slate-600">or</span>
                   <div className="flex-1 border-t border-slate-200" />
                 </div>
 

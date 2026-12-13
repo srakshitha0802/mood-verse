@@ -25,6 +25,7 @@ import type {
   VisualAssessmentOutput,
 } from "../types";
 import {
+  analyzeClinicalFacialOcularCues,
   EXPERIMENTAL_OCULAR_SCAN_NOTICE,
   getProductionOcularModel,
   isValidatedProductionOcularModel,
@@ -488,18 +489,28 @@ export function extractFullFaceObservation(params: {
   const jawOpenness = clamp01(getBlend(blendshapes, "jawOpen"));
   const facialSymmetry = clamp01(1 - biometrics.browAsymmetry * 0.75);
 
+  const clinical = analyzeClinicalFacialOcularCues(biometrics);
+
   const observableCues: string[] = [];
-  if (smileActivity >= 0.35) {
+  if (clinical.duchenneAuthenticity === "genuine") {
+    observableCues.push(
+      "Visible upward lip-corner smile paired with outer-eye cheek crinkles (Duchenne AU6+AU12 cue)."
+    );
+  } else if (clinical.duchenneAuthenticity === "masked_or_polite") {
+    observableCues.push(
+      "Visible lower-face smile without matching eye-corner crinkles (possible polite/masked smile alongside upper-face tension)."
+    );
+  } else if (smileActivity >= 0.35) {
     observableCues.push("Visible upward lip-corner movement (smile expression cue).");
   }
   if (browFurrow >= 0.32) {
-    observableCues.push("Visible brow lowering / furrowing between eyebrows.");
+    observableCues.push("Visible brow lowering / furrowing between eyebrows (AU4).");
   }
   if (innerBrowRaise >= 0.3) {
-    observableCues.push("Visible inner-brow elevation.");
+    observableCues.push("Visible medial inner-brow elevation (AU1).");
   }
   if (mouthTension >= 0.3) {
-    observableCues.push("Visible mouth press or downward lip-corner tension.");
+    observableCues.push("Visible mouth press or downward lip-corner tension (AU15/23).");
   }
   if (jawOpenness >= 0.32) {
     observableCues.push("Noticeable jaw/mouth opening.");
@@ -508,8 +519,8 @@ export function extractFullFaceObservation(params: {
     observableCues.push("Relatively neutral or relaxed observable facial posture.");
   }
 
-  let expressionSummary = "Relatively neutral observable facial expression.";
-  if (smileActivity >= 0.38 && browFurrow < 0.3) {
+  let expressionSummary = clinical.doctorSummary;
+  if (smileActivity >= 0.38 && browFurrow < 0.3 && clinical.duchenneAuthenticity !== "masked_or_polite") {
     expressionSummary = "Observable upward smile activity with low brow tension.";
   } else if (browFurrow >= 0.35 || mouthTension >= 0.35) {
     expressionSummary = "Observable facial tension around the brow or mouth region.";

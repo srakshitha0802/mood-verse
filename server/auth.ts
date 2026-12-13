@@ -69,9 +69,11 @@ function parseJsonSegment<T>(segment: string): T {
   return JSON.parse(text) as T;
 }
 
-async function fetchGooglePublicCerts(): Promise<Record<string, string>> {
+async function fetchGooglePublicCerts(
+  forceRefresh = false
+): Promise<Record<string, string>> {
   const now = Date.now();
-  if (certCache && certCache.expiresAt > now) {
+  if (!forceRefresh && certCache && certCache.expiresAt > now) {
     return certCache.certs;
   }
   const res = await fetch(GOOGLE_CERTS_URL, {
@@ -121,7 +123,7 @@ export function deriveUserRole(claims: {
  */
 export function createFirebaseTokenVerifier(
   projectIdOverride?: string,
-  certsProvider: () => Promise<Record<string, string>> = fetchGooglePublicCerts
+  certsProvider: (forceRefresh?: boolean) => Promise<Record<string, string>> = fetchGooglePublicCerts
 ): TokenVerifier {
   const projectId = projectIdOverride ?? loadFirebaseProjectId();
 
@@ -149,8 +151,12 @@ export function createFirebaseTokenVerifier(
         throw new Error("Unsupported token algorithm or missing key ID.");
       }
 
-      const certs = await certsProvider();
-      const cert = certs[header.kid];
+      let certs = await certsProvider(false);
+      let cert = certs[header.kid];
+      if (!cert) {
+        certs = await certsProvider(true);
+        cert = certs[header.kid];
+      }
       if (!cert) {
         throw new Error("Token signed by unrecognized key.");
       }

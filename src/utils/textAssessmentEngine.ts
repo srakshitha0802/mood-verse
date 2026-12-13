@@ -20,7 +20,7 @@ import type {
   SelfReportEmotion,
   TextAssessmentOutput,
 } from "../types";
-import { runTrainedMoodInference } from "./moodModelEngine";
+import { runTrainedMoodInference } from "./moodModelEngine.ts";
 
 interface EmotionCueRule {
   emotion: SelfReportEmotion;

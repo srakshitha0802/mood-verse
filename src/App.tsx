@@ -115,6 +115,7 @@ import {
   sortNotificationsNewestFirst,
 } from "./utils/notificationEngine";
 import { AuthScreen } from "./components/AuthScreen";
+import { AccountPrivacyModal } from "./components/AccountPrivacyModal";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { applyModuleSeo } from "./utils/seo";
@@ -197,11 +198,6 @@ const AmbientFocusModal = lazy(() =>
 const QuickResetModal = lazy(() =>
   import("./components/QuickResetModal").then((m) => ({
     default: m.QuickResetModal,
-  }))
-);
-const AccountPrivacyModal = lazy(() =>
-  import("./components/AccountPrivacyModal").then((m) => ({
-    default: m.AccountPrivacyModal,
   }))
 );
 const NotificationCenterModal = lazy(() =>
@@ -703,10 +699,28 @@ export default function App() {
           ...loadCareNotificationPrefs(uid),
         });
         setProfileReady(true);
-      } catch {
+      } catch (err: unknown) {
         if (!cancelled) {
+          const fallbackProfile: UserProfile = {
+            userId: uid,
+            displayName:
+              activeUser.displayName || activeUser.email?.split("@")[0] || "Moodverse Member",
+            email: activeUser.email || "",
+            photoURL: activeUser.photoURL || "",
+            wellnessGoal: "Build calm daily habits and emotional clarity",
+            preferredModality: "empathetic",
+            reminderEnabled: false,
+            reminderTime: "20:00",
+            reminderFrequency: "Daily",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          };
+          setProfile((prev) => prev ?? fallbackProfile);
+          const msg = err instanceof Error ? err.message : "";
           setSyncError(
-            "Unable to sync your profile right now. You can continue using Moodverse and retry shortly."
+            msg.includes("permission-denied") || msg.includes("Missing or insufficient permissions")
+              ? "Cloud Firestore sync needs Firestore Database + firestore.rules enabled in Firebase Console. Your session still works locally."
+              : "Unable to sync your profile right now. You can continue using Moodverse and retry shortly."
           );
           setProfileReady(true);
         }

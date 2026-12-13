@@ -109,7 +109,7 @@ async function startServer() {
       })
     );
     app.get("*", (req, res, next) => {
-      if (req.path.startsWith("/api/")) {
+      if (!isHtmlPageRequest(req)) {
         return next();
       }
       const ssrHtml = renderSeoHtml(

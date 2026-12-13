@@ -13,21 +13,21 @@ test.describe("Moodverse E2E User Journeys, Security Headers, Responsive & WCAG 
     await expect(heading).toBeVisible();
 
     // Switch to Create Account mode and validate password mismatch handling
-    await page.getByRole("button", { name: "Create Account" }).first().click();
-    await page.getByLabel("Your Name").fill("Alex Calm");
-    await page.getByLabel("Email Address").fill("alex@moodverse.test");
+    await page.getByRole("tab", { name: "Create Account" }).click();
+    await page.getByLabel("Full name").fill("Alex Calm");
+    await page.getByLabel("Email address").fill("alex@moodverse.test");
     await page.getByLabel("Password", { exact: true }).fill("StrongPass123!");
-    await page.getByLabel("Confirm Password").fill("DifferentPass123!");
+    await page.getByLabel("Confirm password").fill("DifferentPass123!");
     await page
-      .getByRole("button", { name: "Create Private Sanctuary" })
+      .getByRole("button", { name: "Create Account" })
       .click();
 
     await expect(
-      page.getByText("Passwords do not match. Please double-check both fields.")
+      page.getByText("Passwords do not match. Please check and try again.")
     ).toBeVisible();
 
     // Switch to Reset Password mode
-    await page.getByRole("button", { name: "Sign In" }).first().click();
+    await page.getByRole("tab", { name: "Sign In" }).click();
     await page.getByRole("button", { name: "Forgot password?" }).click();
     await expect(
       page.getByRole("button", { name: "Send Reset Link" })
@@ -61,7 +61,7 @@ test.describe("Moodverse E2E User Journeys, Security Headers, Responsive & WCAG 
     // Verify visible primary interactive controls meet WCAG 2.5.5 / Apple HIG 44px touch height
     const primaryButtons = [
       page.getByRole("button", { name: /Continue with Google/i }),
-      page.getByRole("button", { name: /Enter Moodverse/i }),
+      page.getByRole("button", { name: /Sign In/i }),
       page.getByRole("button", { name: /Privacy Policy & Wellness Terms/i }),
     ];
 
@@ -144,5 +144,26 @@ test.describe("Moodverse E2E User Journeys, Security Headers, Responsive & WCAG 
       (v) => v.impact === "critical" || v.impact === "serious"
     );
     expect(highSeverity).toEqual([]);
+  });
+
+  test("Embedded relief games load without CSP or runtime page errors", async ({
+    page,
+  }) => {
+    const gamePaths = [
+      "/games/pocket-turbo.html",
+      "/games/kintsugi-galaxy.html",
+      "/games/mochis-cozy-meadow.html",
+      "/games/chrono-origami.html",
+    ];
+    for (const gamePath of gamePaths) {
+      const errors: string[] = [];
+      const onPageError = (err: Error) => errors.push(err.message);
+      page.on("pageerror", onPageError);
+      const response = await page.goto(gamePath, { waitUntil: "domcontentloaded" });
+      expect(response?.status()).toBe(200);
+      await expect(page.locator("body")).not.toBeEmpty();
+      expect(errors).toEqual([]);
+      page.off("pageerror", onPageError);
+    }
   });
 });

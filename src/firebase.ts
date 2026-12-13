@@ -1,9 +1,11 @@
 import { initializeApp } from "firebase/app";
+import { getAnalytics, isSupported as isAnalyticsSupported } from "firebase/analytics";
 import {
   createUserWithEmailAndPassword,
   deleteUser,
   EmailAuthProvider,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
@@ -11,33 +13,70 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
 } from "firebase/auth";
 import {
-  doc,
   Firestore,
-  getDocFromServer,
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
 } from "firebase/firestore";
-import firebaseConfig from "../firebase-applet-config.json";
+import rawFirebaseConfig from "../firebase-applet-config.json";
+
+const env = import.meta.env ?? {};
+
+const firebaseConfig = {
+  apiKey: env.VITE_FIREBASE_API_KEY || rawFirebaseConfig.apiKey,
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || rawFirebaseConfig.authDomain,
+  projectId: env.VITE_FIREBASE_PROJECT_ID || rawFirebaseConfig.projectId,
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || rawFirebaseConfig.storageBucket,
+  messagingSenderId:
+    env.VITE_FIREBASE_MESSAGING_SENDER_ID || rawFirebaseConfig.messagingSenderId,
+  appId: env.VITE_FIREBASE_APP_ID || rawFirebaseConfig.appId,
+  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID || rawFirebaseConfig.measurementId,
+};
+
+const rawDatabaseId = (
+  env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+  rawFirebaseConfig.firestoreDatabaseId ||
+  ""
+).trim();
+const customDatabaseId =
+  rawDatabaseId && rawDatabaseId !== "(default)" ? rawDatabaseId : undefined;
 
 const app = initializeApp(firebaseConfig);
 
+if (typeof window !== "undefined" && firebaseConfig.measurementId) {
+  void isAnalyticsSupported()
+    .then((supported) => {
+      if (supported) {
+        getAnalytics(app);
+      }
+    })
+    .catch(() => {
+      // Analytics is optional; ignore when blocked by privacy extensions or offline mode
+    });
+}
+
 function createFastFirestore(): Firestore {
   try {
-    return initializeFirestore(
-      app,
-      {
-        localCache: memoryLocalCache(),
-        experimentalAutoDetectLongPolling: true,
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
+    return customDatabaseId
+      ? initializeFirestore(
+          app,
+          {
+            localCache: memoryLocalCache(),
+            experimentalAutoDetectLongPolling: true,
+          },
+          customDatabaseId
+        )
+      : initializeFirestore(app, {
+          localCache: memoryLocalCache(),
+          experimentalAutoDetectLongPolling: true,
+        });
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    return customDatabaseId ? getFirestore(app, customDatabaseId) : getFirestore(app);
   }
 }
 
@@ -45,20 +84,6 @@ export const db = createFastFirestore();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: "select_account" });
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, "test", "connection"));
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes("the client is offline")
-    ) {
-      console.error("Please check your Firebase configuration.");
-    }
-  }
-}
-void testConnection();
 
 export enum OperationType {
   CREATE = "create",
@@ -113,7 +138,26 @@ export function handleFirestoreError(
 }
 
 export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+  try {
+    return await signInWithPopup(auth, googleProvider);
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code: unknown }).code)
+        : "";
+    if (
+      code === "auth/popup-blocked" ||
+      code === "auth/operation-not-supported-in-this-environment"
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function consumeGoogleRedirectResult() {
+  return getRedirectResult(auth);
 }
 
 export async function createAccountWithEmail(

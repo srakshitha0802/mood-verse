@@ -20,14 +20,14 @@ import type {
   OcularTrainingConfig,
   OcularTrainingReport,
 } from "../types";
-import { MOOD_CLASSES } from "./moodModelEngine";
+import { MOOD_CLASSES } from "./moodModelEngine.ts";
 import {
   getSyntheticOcularBenchmarkBundle,
   loadExternalLabeledOcularDataset,
   OCULAR_FEATURE_KEYS,
   OCULAR_FEATURE_META,
   OCULAR_RAG_KNOWLEDGE_BASE,
-} from "./ocularDataset";
+} from "./ocularDataset.ts";
 
 const PERSONAL_CALIBRATION_STORAGE_KEY = "moodverse_personal_ocular_calibration_v3";
 const PERSONAL_CALIBRATION_CONSENT_KEY = "moodverse_personal_ocular_consent_v1";
@@ -45,9 +45,9 @@ export const EXPERIMENTAL_OCULAR_SCAN_NOTICE =
 
 /**
  * 14 core ocular biomarkers + 2 periocular/lower-face FACS anchors (smileIntensity, frownTension)
- * + 8 domain-engineered FACS interaction features = 24 dense neural inputs.
+ * + 12 clinician-engineered FACS interaction & differential features = 28 dense neural inputs.
  */
-const TOTAL_INPUT_DIM = 24;
+const TOTAL_INPUT_DIM = 28;
 
 export const DEFAULT_OCULAR_TRAINING_CONFIG: OcularTrainingConfig = {
   epochs: 18,
@@ -346,10 +346,10 @@ function randn(rng: () => number): number {
 }
 
 /**
- * Extracts the 24-dimensional Affective Ocular Representation:
+ * Extracts the 28-dimensional Clinical Affective Ocular Representation:
  * - [0..13]: 14 periocular FACS & iris biomarkers
  * - [14..15]: smileIntensity (AU12) & frownTension (AU15/AU23/AU9)
- * - [16..23]: 8 engineered affective synergy & differential cues
+ * - [16..27]: 12 clinician-engineered affective synergy & differential cues
  */
 export function biometricsToVector(bio: OcularBiometrics): Float64Array {
   const vec = new Float64Array(TOTAL_INPUT_DIM);
@@ -405,6 +405,14 @@ export function biometricsToVector(bio: OcularBiometrics): Float64Array {
   vec[22] = gazeStability * Math.exp(-totalTension * 1.6);
   // Masked smile detector (mouth smiles while eyes show AU1/AU4/AU43 without AU6)
   vec[23] = Math.max(0, smile - cheekSquint) * (browInnerUp + browDown + eyelidPtosis);
+  // Veraguth's Omega Sign Index (medial inner-brow elevation relative to lateral brow)
+  vec[24] = Math.min(2.5, browInnerUp / (browOuterUp + 0.08));
+  // Duchenne Authenticity Ratio (orbicularis oculi AU6 engagement relative to zygomatic smile AU12)
+  vec[25] = Math.min(1.5, cheekSquint / (smile + 0.12));
+  // Palpebral Aperture Asymmetry (unilateral lid tension / ptosis differential)
+  vec[26] = Math.min(1.0, Math.abs(earL - earR) * 5.0);
+  // Sympathetic Arousal vs Parasympathetic Fatigue Contrast
+  vec[27] = (eyeWide * 0.5 + Math.min(1, blink / 30) * 0.5) - (eyelidPtosis * 0.6 + gazeDownward * 0.4);
 
   return vec;
 }
@@ -773,7 +781,7 @@ function fitResMlp(
   const rng = createRng(seed + 77);
   const lossHistory: Array<{ epoch: number; loss: number; valAcc: number }> = [];
 
-  // AdamW decoupled weight decay
+  // AdamW decoupled weight decay + gradient clipping for numerical stability
   const applyAdamW = (
     param: Float64Array,
     grad: Float64Array,
@@ -784,7 +792,8 @@ function fitResMlp(
     bc2: number
   ) => {
     for (let i = 0; i < param.length; i++) {
-      const g = grad[i];
+      const rawG = grad[i];
+      const g = rawG > 2.5 ? 2.5 : rawG < -2.5 ? -2.5 : rawG;
       buf.m[i] = beta1 * buf.m[i] + (1 - beta1) * g;
       buf.v[i] = beta2 * buf.v[i] + (1 - beta2) * g * g;
       const mHat = buf.m[i] / bc1;
@@ -2034,12 +2043,201 @@ export function extractOcularActionUnits(bio: OcularBiometrics): ActionUnitSigna
   return units.slice(0, 4);
 }
 
+export interface ClinicalZoneFinding {
+  region: "Upper Face & Glabella" | "Periocular & Eyelids" | "Gaze & Blink Dynamics" | "Lower Face & Mouth";
+  observation: string;
+  clinicalMeaning: string;
+}
+
+export interface ClinicalFacialOcularAssessment {
+  duchenneAuthenticity: "genuine" | "masked_or_polite" | "neutral";
+  sadnessMarkerCount: number;
+  happinessMarkerCount: number;
+  differentialPattern: "Happy (Duchenne)" | "Sad / Heavy Affect" | "Masked / Polite Smile" | "Stress / Corrugator Strain" | "Anxious Vigilance" | "Fatigue / Ptosis" | "Calm Equilibrium";
+  findings: ClinicalZoneFinding[];
+  doctorSummary: string;
+  compactTelemetryLine: string;
+}
+
+/**
+ * Clinician-style multi-zone facial & ocular semiology evaluator.
+ * Mirrors how a physician systematically observes upper face (AU1/AU2/AU4),
+ * periocular Duchenne crinkles vs. social smiling (AU6 vs. AU12), eyelid ptosis (AU43),
+ * scleral exposure (AU5), gaze/blink dynamics, and lower-face tension (AU15/AU23).
+ * Explicitly reports observable physical cues rather than medical diagnoses.
+ */
+export function analyzeClinicalFacialOcularCues(
+  bio: OcularBiometrics
+): ClinicalFacialOcularAssessment {
+  const smile = bio.smileIntensity ?? Math.min(1, bio.cheekSquint * 1.15);
+  const frown = bio.frownTension ?? Math.min(1, bio.browDown * 0.55 + bio.browInnerUp * 0.45);
+  const avgEar = (bio.earLeft + bio.earRight) * 0.5;
+  const omegaSign = bio.browInnerUp >= 0.28 && bio.browInnerUp > bio.browOuterUp + 0.08;
+  const duchenneSmile = smile >= 0.34 && bio.cheekSquint >= 0.24 && bio.browDown < 0.28;
+  const maskedSmile =
+    smile >= 0.35 &&
+    bio.cheekSquint < 0.18 &&
+    (bio.browInnerUp >= 0.22 || bio.browDown >= 0.24 || bio.eyelidPtosis >= 0.32 || bio.gazeDownward >= 0.34);
+
+  const duchenneAuthenticity: ClinicalFacialOcularAssessment["duchenneAuthenticity"] =
+    duchenneSmile ? "genuine" : maskedSmile ? "masked_or_polite" : "neutral";
+
+  const findings: ClinicalZoneFinding[] = [];
+  let sadnessMarkerCount = 0;
+  let happinessMarkerCount = 0;
+
+  // 1. Upper Face & Glabella
+  if (omegaSign) {
+    sadnessMarkerCount++;
+    findings.push({
+      region: "Upper Face & Glabella",
+      observation: `Oblique medial inner-brow lift (AU1 ${Math.round(bio.browInnerUp * 100)}%) exceeding lateral brow`,
+      clinicalMeaning: "Classic Veraguth's/Omega-brow cue commonly observed during sadness or tender distress.",
+    });
+  } else if (bio.browDown >= 0.32) {
+    findings.push({
+      region: "Upper Face & Glabella",
+      observation: `Corrugator brow furrowing (AU4 ${Math.round(bio.browDown * 100)}%)`,
+      clinicalMeaning: "Signals acute brow/glabellar tension linked to cognitive strain or stress.",
+    });
+  } else {
+    findings.push({
+      region: "Upper Face & Glabella",
+      observation: "Soft, un-furrowed glabella and balanced brow resting tone",
+      clinicalMeaning: "Low upper-face muscular tension.",
+    });
+  }
+
+  // 2. Periocular & Eyelids
+  if (duchenneSmile) {
+    happinessMarkerCount += 2;
+    findings.push({
+      region: "Periocular & Eyelids",
+      observation: `Bilateral orbicularis oculi cheek-squint crinkling (AU6 ${Math.round(bio.cheekSquint * 100)}%) paired with smile`,
+      clinicalMeaning: "Duchenne marker distinguishing authentic positive engagement from a polite social smile.",
+    });
+  } else if (maskedSmile) {
+    sadnessMarkerCount++;
+    findings.push({
+      region: "Periocular & Eyelids",
+      observation: `Lower-face smile (${Math.round(smile * 100)}%) without matching AU6 eye crinkle (${Math.round(bio.cheekSquint * 100)}%)`,
+      clinicalMeaning: "Consistent with a polite or masked smile while upper-face tension/heaviness remains visible.",
+    });
+  } else if (bio.eyelidPtosis >= 0.38 || avgEar < 0.19) {
+    findings.push({
+      region: "Periocular & Eyelids",
+      observation: `Upper-eyelid droop/ptosis (AU43 ${Math.round(bio.eyelidPtosis * 100)}%) with narrowed palpebral aperture (EAR ${avgEar.toFixed(2)})`,
+      clinicalMeaning: "Observable ocular heaviness characteristic of fatigue, depletion, or burnout.",
+    });
+  } else if (bio.eyeWide >= 0.32) {
+    findings.push({
+      region: "Periocular & Eyelids",
+      observation: `Upper-lid retraction / widened sclera (AU5 ${Math.round(bio.eyeWide * 100)}%)`,
+      clinicalMeaning: "Heightened sympathetic vigilance or anxious alertness.",
+    });
+  } else {
+    findings.push({
+      region: "Periocular & Eyelids",
+      observation: `Balanced palpebral aperture (EAR ${avgEar.toFixed(2)}) and relaxed orbicularis oculi`,
+      clinicalMeaning: "Neutral resting eyelid posture.",
+    });
+  }
+
+  // 3. Gaze & Blink Dynamics
+  if (bio.gazeDownward >= 0.38) {
+    sadnessMarkerCount++;
+    findings.push({
+      region: "Gaze & Blink Dynamics",
+      observation: `Sustained downward iris orientation (${Math.round(bio.gazeDownward * 100)}%)`,
+      clinicalMeaning: "Downward gaze drift frequently accompanies low mood, withdrawal, or emotional heaviness.",
+    });
+  } else if (bio.gazeStability < 0.55 || bio.blinkRatePerMin >= 23) {
+    findings.push({
+      region: "Gaze & Blink Dynamics",
+      observation: `Rapid blink cadence (${Math.round(bio.blinkRatePerMin)}/min) or saccadic gaze shifts (${Math.round(bio.gazeStability * 100)}% stability)`,
+      clinicalMeaning: "Reflects elevated cognitive load or nervous scanning.",
+    });
+  } else {
+    findings.push({
+      region: "Gaze & Blink Dynamics",
+      observation: `Steady gaze fixation (${Math.round(bio.gazeStability * 100)}%) and balanced blink cadence (${Math.round(bio.blinkRatePerMin)}/min)`,
+      clinicalMeaning: "Calm visual attention regulation.",
+    });
+  }
+
+  // 4. Lower Face & Mouth
+  if (frown >= 0.34) {
+    sadnessMarkerCount++;
+    findings.push({
+      region: "Lower Face & Mouth",
+      observation: `Downward lip-corner / perioral press tension (AU15/23 ${Math.round(frown * 100)}%)`,
+      clinicalMeaning: "Consistent with suppressed distress, sadness, or jaw/mouth holding.",
+    });
+  } else if (smile >= 0.34) {
+    happinessMarkerCount++;
+    findings.push({
+      region: "Lower Face & Mouth",
+      observation: `Zygomatic lip-corner elevation (AU12 ${Math.round(smile * 100)}%)`,
+      clinicalMeaning: "Upward smile activation.",
+    });
+  } else {
+    findings.push({
+      region: "Lower Face & Mouth",
+      observation: "Unclenched jaw and relaxed neutral perioral posture",
+      clinicalMeaning: "Low lower-face muscular strain.",
+    });
+  }
+
+  let differentialPattern: ClinicalFacialOcularAssessment["differentialPattern"] = "Calm Equilibrium";
+  let doctorSummary =
+    "Facial and periocular cues show balanced eyelid aperture, steady gaze fixation, and low muscular tension across brow and mouth.";
+
+  if (maskedSmile) {
+    differentialPattern = "Masked / Polite Smile";
+    doctorSummary =
+      "A lower-face smile is present without matching Duchenne eye crinkles (AU6), while subtle upper-face or gaze heaviness remains—often seen when smiling politely through stress or low mood.";
+  } else if (duchenneSmile) {
+    differentialPattern = "Happy (Duchenne)";
+    doctorSummary =
+      "Both zygomatic smile lift (AU12) and orbicularis oculi eye crinkles (AU6) are engaged with relaxed brow lines, matching an authentic Duchenne expression of positive affect.";
+  } else if (sadnessMarkerCount >= 2 || (omegaSign && bio.gazeDownward >= 0.32)) {
+    differentialPattern = "Sad / Heavy Affect";
+    doctorSummary =
+      "Observable medial inner-brow lift (AU1 Omega sign), downward gaze inclination, and perioral heaviness align with low-valence sadness cues (observable signals only, not a diagnosis).";
+  } else if (bio.eyelidPtosis >= 0.42 && avgEar < 0.21) {
+    differentialPattern = "Fatigue / Ptosis";
+    doctorSummary =
+      "Upper-eyelid droop (AU43 ptosis), narrowed eye aperture, and downward gaze indicate noticeable physical/visual fatigue rather than acute agitation.";
+  } else if (bio.eyeWide >= 0.34 || (bio.blinkRatePerMin >= 24 && bio.gazeStability < 0.58)) {
+    differentialPattern = "Anxious Vigilance";
+    doctorSummary =
+      "Widened upper eyelids (AU5), elevated blink cadence, and reduced gaze stability reflect sympathetic hypervigilance or anxious tension.";
+  } else if (bio.browDown >= 0.34 || (bio.eyeSquint >= 0.35 && frown >= 0.3)) {
+    differentialPattern = "Stress / Corrugator Strain";
+    doctorSummary =
+      "Corrugator brow furrowing (AU4) paired with lower-lid tightening (AU7) and mouth tension reflects active mental strain or stress.";
+  }
+
+  const compactTelemetryLine = `Pattern=${differentialPattern} | Duchenne=${duchenneAuthenticity} | EAR=${avgEar.toFixed(2)} Blink=${Math.round(bio.blinkRatePerMin)}/m AU1=${Math.round(bio.browInnerUp * 100)}% AU4=${Math.round(bio.browDown * 100)}% AU5=${Math.round(bio.eyeWide * 100)}% AU6=${Math.round(bio.cheekSquint * 100)}% AU7=${Math.round(bio.eyeSquint * 100)}% AU12=${Math.round(smile * 100)}% AU15=${Math.round(frown * 100)}% AU43=${Math.round(bio.eyelidPtosis * 100)}% GazeStab=${Math.round(bio.gazeStability * 100)}% GazeDown=${Math.round(bio.gazeDownward * 100)}%`;
+
+  return {
+    duchenneAuthenticity,
+    sadnessMarkerCount,
+    happinessMarkerCount,
+    differentialPattern,
+    findings,
+    doctorSummary,
+    compactTelemetryLine,
+  };
+}
+
 export function buildLocalOcularScanResult(
   model: TrainedOcularModel,
   biometrics: OcularBiometrics
 ): MoodScanResult {
   const { primaryEmotion, scores } = predictOcularScores(model, biometrics);
   const ragEvidence = retrieveAffectiveRagEvidence(model, biometrics, 3);
+  const clinicalObs = analyzeClinicalFacialOcularCues(biometrics);
   const rec = OCULAR_RECOMMENDATIONS[primaryEmotion];
   const avgEar = (biometrics.earLeft + biometrics.earRight) / 2;
   const isValidated = isValidatedProductionOcularModel(model);
@@ -2056,8 +2254,8 @@ export function buildLocalOcularScanResult(
   }
 
   const detectedSignals: string[] = [
-    `Eye Aspect Ratio (EAR): ${avgEar.toFixed(2)} · Blink rate: ${Math.round(biometrics.blinkRatePerMin)}/min`,
-    `Gaze stability: ${Math.round(biometrics.gazeStability * 100)}% · AU6 Duchenne: ${Math.round(biometrics.cheekSquint * 100)}% · AU4 Furrow: ${Math.round(biometrics.browDown * 100)}%`,
+    `Clinical Semiology: ${clinicalObs.differentialPattern} (${clinicalObs.duchenneAuthenticity === "genuine" ? "Duchenne AU6+AU12 confirmed" : clinicalObs.duchenneAuthenticity === "masked_or_polite" ? "AU12 smile without AU6 eye crinkles" : "Resting periocular baseline"})`,
+    `Eye Aspect Ratio (EAR): ${avgEar.toFixed(2)} · Blink rate: ${Math.round(biometrics.blinkRatePerMin)}/min · Gaze stability: ${Math.round(biometrics.gazeStability * 100)}%`,
     isValidated
       ? `Validated Ocular Model (${model.report.modelVersion})`
       : `Experimental synthetic benchmark model (${model.report.modelVersion} — real-world accuracy not yet established)`,
@@ -2080,8 +2278,8 @@ export function buildLocalOcularScanResult(
     detectedSignals: detectedSignals.slice(0, 4),
     actionUnits: extractOcularActionUnits(biometrics),
     clinicalInsight: isValidated
-      ? rec.insight
-      : `Experimental ocular signal (highest relative model score: ${primaryEmotion}). ${rec.insight}`,
+      ? `${clinicalObs.doctorSummary} ${rec.insight}`
+      : `Experimental ocular signal (highest relative model score: ${primaryEmotion}). ${clinicalObs.doctorSummary}`,
     recommendedModule: rec.module,
     recommendedTitle: rec.title,
     recommendedReason: rec.reason,

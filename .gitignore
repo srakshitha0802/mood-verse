@@ -1,8 +1,15 @@
 node_modules/
+expo-app/node_modules/
 build/
 dist/
+dev-dist/
 coverage/
+playwright-report/
+test-results/
+.aistudio/
 .DS_Store
 *.log
+*.pem
 .env*
 !.env.example
+!expo-app/.env.example

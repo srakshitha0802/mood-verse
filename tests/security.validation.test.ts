@@ -13,6 +13,7 @@ import {
 import {
   createFirebaseTokenVerifier,
   deriveUserRole,
+  loadFirebaseProjectId,
   WsTicketStore,
 } from "../server/auth.ts";
 
@@ -256,5 +257,32 @@ describe("Cryptographic Firebase RS256 Token Verifier & Single-Use WS Tickets", 
     });
     expect(store.consume(second.ticket)?.uid).toBe("user-123");
     expect(store.consume(second.ticket)).toBeNull();
+  });
+
+  it("loads moodverse-960cd projectId and refreshes certs on key rotation", async () => {
+    expect(loadFirebaseProjectId()).toBe("moodverse-960cd");
+
+    const now = Math.floor(Date.now() / 1000);
+    const rotatedToken = signTestJwt(
+      { alg: "RS256", kid: "rotated-kid-2" },
+      {
+        aud: projectId,
+        iss: `https://securetoken.google.com/${projectId}`,
+        sub: "uid-rotated",
+        email_verified: true,
+        iat: now - 10,
+        exp: now + 3600,
+      },
+      privateKey
+    );
+
+    const rotatingVerifier = createFirebaseTokenVerifier(
+      projectId,
+      async (forceRefresh?: boolean): Promise<Record<string, string>> =>
+        forceRefresh ? { "rotated-kid-2": publicKey } : { "old-kid-1": publicKey }
+    );
+
+    const verified = await rotatingVerifier.verify(rotatedToken);
+    expect(verified.uid).toBe("uid-rotated");
   });
 });
