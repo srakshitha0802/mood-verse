@@ -18,7 +18,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 
 function isHtmlPageRequest(req: express.Request): boolean {
-  if (req.method !== "GET") return false;
+  if (req.method !== "GET" && req.method !== "HEAD") return false;
   if (
     req.path.startsWith("/api/") ||
     req.path.startsWith("/assets/") ||

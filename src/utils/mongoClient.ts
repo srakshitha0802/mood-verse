@@ -8,6 +8,7 @@ import type {
   MoodScanResult,
   OcularBiometrics,
   OcularDatasetSample,
+  RewardEvent,
   RewardEventType,
 } from "../types";
 import { authorizedFetch } from "./authFetch";
@@ -297,6 +298,66 @@ export async function deleteMongoCbtReframe(id: string): Promise<boolean> {
   }
 }
 
+export async function fetchMongoMoodEntries(): Promise<MoodEntry[]> {
+  if (!(await isMongoReady())) return [];
+  try {
+    const res = await authorizedFetch("/api/db/mood-entries", { method: "GET" });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: MoodEntry[] };
+    return Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchMongoDailyUpdates(): Promise<DailyUpdate[]> {
+  if (!(await isMongoReady())) return [];
+  try {
+    const res = await authorizedFetch("/api/db/daily-updates", { method: "GET" });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: DailyUpdate[] };
+    return Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchMongoJournalEntries(): Promise<JournalEntry[]> {
+  if (!(await isMongoReady())) return [];
+  try {
+    const res = await authorizedFetch("/api/db/journal-entries", { method: "GET" });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: JournalEntry[] };
+    return Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchMongoCbtReframes(): Promise<CbtReframe[]> {
+  if (!(await isMongoReady())) return [];
+  try {
+    const res = await authorizedFetch("/api/db/cbt-reframes", { method: "GET" });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: CbtReframe[] };
+    return Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchMongoRewardEvents(): Promise<RewardEvent[]> {
+  if (!(await isMongoReady())) return [];
+  try {
+    const res = await authorizedFetch("/api/db/reward-events", { method: "GET" });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: RewardEvent[] };
+    return Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function syncMongoRewardEvent(event: {
   id: string;
   dateKey: string;
@@ -305,8 +366,8 @@ export async function syncMongoRewardEvent(event: {
   streakDay: number;
   label: string;
   gameId?: GameId;
-}): Promise<boolean> {
-  if (!(await isMongoReady())) return false;
+}): Promise<{ ok: boolean; created: boolean }> {
+  if (!(await isMongoReady())) return { ok: false, created: false };
   try {
     const res = await authorizedFetch("/api/db/reward-events", {
       method: "POST",
@@ -316,8 +377,10 @@ export async function syncMongoRewardEvent(event: {
         createdAt: Date.now(),
       }),
     });
-    return res.ok;
+    if (!res.ok) return { ok: false, created: false };
+    const data = (await res.json().catch(() => ({}))) as { created?: boolean };
+    return { ok: true, created: data.created !== false };
   } catch {
-    return false;
+    return { ok: false, created: false };
   }
 }

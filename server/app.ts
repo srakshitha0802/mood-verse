@@ -1647,6 +1647,7 @@ export function attachLiveVoiceServer(
     let session: Awaited<ReturnType<GoogleGenAI["live"]["connect"]>> | null =
       null;
     let isClosing = false;
+    let isPaused = false;
 
     const cleanup = () => {
       if (isClosing) return;
@@ -1695,24 +1696,26 @@ export function attachLiveVoiceServer(
             const content = message.serverContent;
             if (!content) return;
 
-            if (content.inputTranscription?.text) {
+            if (content.inputTranscription?.text && !isPaused) {
               safeSend({
                 type: "inputTranscript",
                 text: content.inputTranscription.text,
               });
             }
-            if (content.outputTranscription?.text) {
+            if (content.outputTranscription?.text && !isPaused) {
               safeSend({
                 type: "outputTranscript",
                 text: content.outputTranscription.text,
               });
             }
-            for (const part of content.modelTurn?.parts ?? []) {
-              if (part.inlineData?.data) {
-                safeSend({
-                  type: "audio",
-                  audio: part.inlineData.data,
-                });
+            if (!isPaused) {
+              for (const part of content.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  safeSend({
+                    type: "audio",
+                    audio: part.inlineData.data,
+                  });
+                }
               }
             }
             if (content.interrupted) {
@@ -1807,6 +1810,17 @@ export function attachLiveVoiceServer(
         }
         const msg = validated.data;
 
+        if (msg.type === "pause") {
+          isPaused = true;
+          safeSend({ type: "paused" });
+          return;
+        }
+        if (msg.type === "resume") {
+          isPaused = false;
+          safeSend({ type: "resumed" });
+          return;
+        }
+
         if (msg.type === "updateContext") {
           const nextModality = msg.modality ?? currentModality;
           const nextPace = msg.pace ?? currentPace;
@@ -1859,6 +1873,7 @@ export function attachLiveVoiceServer(
         }
 
         if (msg.audio) {
+          if (isPaused) return;
           session.sendRealtimeInput({
             audio: {
               data: msg.audio,
@@ -1866,6 +1881,10 @@ export function attachLiveVoiceServer(
             },
           });
         } else if (msg.text) {
+          if (isPaused) {
+            isPaused = false;
+            safeSend({ type: "resumed" });
+          }
           session.sendRealtimeInput({
             text: msg.text,
           });

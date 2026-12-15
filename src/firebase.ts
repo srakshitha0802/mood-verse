@@ -48,7 +48,11 @@ const customDatabaseId =
 
 const app = initializeApp(firebaseConfig);
 
-if (typeof window !== "undefined" && firebaseConfig.measurementId) {
+if (
+  typeof window !== "undefined" &&
+  firebaseConfig.measurementId &&
+  env.VITE_ENABLE_ANALYTICS === "true"
+) {
   void isAnalyticsSupported()
     .then((supported) => {
       if (supported) {

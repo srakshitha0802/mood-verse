@@ -38,6 +38,7 @@ import {
   deleteMongoCbtReframe,
   deleteMongoJournalEntry,
   deleteMongoMoodEntry,
+  getMongoDbStatus,
   syncMongoCbtReframe,
   syncMongoDailyUpdate,
   syncMongoJournalEntry,
@@ -263,8 +264,14 @@ export async function saveDailyUpdate(
       });
     }
     void syncMongoDailyUpdate(dateKey, { ...update, dateKey }).catch(() => {});
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  } catch {
+    const ok = await syncMongoDailyUpdate(dateKey, { ...update, dateKey }).catch(() => false);
+    if (!ok) {
+      const status = await getMongoDbStatus().catch(() => null);
+      if (status?.connected) {
+        throw new Error("Unable to save daily update to cloud storage.");
+      }
+    }
   }
 }
 
@@ -318,8 +325,7 @@ export function subscribeMoodEntries(
 }
 
 export async function addMoodEntry(userId: string, entry: MoodEntry): Promise<void> {
-  const id = sanitizeId("mood");
-  const path = `users/${userId}/moodEntries/${id}`;
+  const id = entry.id || sanitizeId("mood");
   try {
     await setDoc(doc(db, "users", userId, "moodEntries", id), {
       userId,
@@ -332,18 +338,17 @@ export async function addMoodEntry(userId: string, entry: MoodEntry): Promise<vo
       createdAt: serverTimestamp(),
     });
     void syncMongoMoodEntry(id, entry).catch(() => {});
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  } catch {
+    await syncMongoMoodEntry(id, entry).catch(() => false);
   }
 }
 
 export async function removeMoodEntry(userId: string, id: string): Promise<void> {
-  const path = `users/${userId}/moodEntries/${id}`;
   try {
     await deleteDoc(doc(db, "users", userId, "moodEntries", id));
     void deleteMongoMoodEntry(id).catch(() => {});
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  } catch {
+    await deleteMongoMoodEntry(id).catch(() => false);
   }
 }
 
@@ -392,8 +397,7 @@ export async function addJournalEntry(
   userId: string,
   entry: JournalEntry
 ): Promise<void> {
-  const id = sanitizeId("journal");
-  const path = `users/${userId}/journalEntries/${id}`;
+  const id = entry.id || sanitizeId("journal");
   try {
     await setDoc(doc(db, "users", userId, "journalEntries", id), {
       userId,
@@ -405,18 +409,17 @@ export async function addJournalEntry(
       createdAt: serverTimestamp(),
     });
     void syncMongoJournalEntry(id, entry).catch(() => {});
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  } catch {
+    await syncMongoJournalEntry(id, entry).catch(() => false);
   }
 }
 
 export async function removeJournalEntry(userId: string, id: string): Promise<void> {
-  const path = `users/${userId}/journalEntries/${id}`;
   try {
     await deleteDoc(doc(db, "users", userId, "journalEntries", id));
     void deleteMongoJournalEntry(id).catch(() => {});
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  } catch {
+    await deleteMongoJournalEntry(id).catch(() => false);
   }
 }
 
@@ -466,7 +469,6 @@ export async function addCbtReframe(
   item: Omit<CbtReframe, "id" | "createdAt">
 ): Promise<void> {
   const id = sanitizeId("cbt");
-  const path = `users/${userId}/cbtReframes/${id}`;
   try {
     await setDoc(doc(db, "users", userId, "cbtReframes", id), {
       userId,
@@ -478,18 +480,17 @@ export async function addCbtReframe(
       createdAt: serverTimestamp(),
     });
     void syncMongoCbtReframe(id, item).catch(() => {});
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  } catch {
+    await syncMongoCbtReframe(id, item).catch(() => false);
   }
 }
 
 export async function removeCbtReframe(userId: string, id: string): Promise<void> {
-  const path = `users/${userId}/cbtReframes/${id}`;
   try {
     await deleteDoc(doc(db, "users", userId, "cbtReframes", id));
     void deleteMongoCbtReframe(id).catch(() => {});
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  } catch {
+    await deleteMongoCbtReframe(id).catch(() => false);
   }
 }
 
@@ -615,14 +616,50 @@ export async function recordDailyStreakReward(
   userId: string,
   dateKey: string,
   streakDay: number
-): Promise<{ dailyAwarded: boolean; milestoneBonus: number }> {
+): Promise<{
+  dailyAwarded: boolean;
+  milestoneBonus: number;
+  createdEvents?: RewardEvent[];
+}> {
   const safeDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dateKey)
     ? dateKey
     : getTodayDateKey();
   const safeStreakDay = Math.max(1, Math.min(3650, Math.round(streakDay)));
   const dailyId = `daily-${safeDate}`;
-  const dailyPath = `users/${userId}/rewardEvents/${dailyId}`;
   const dailyRef = doc(db, "users", userId, "rewardEvents", dailyId);
+  const milestoneBonus = getMilestoneBonusPoints(safeStreakDay);
+  const dailyLabel = `Day ${safeStreakDay} Daily Check-In (+1 pt)`.slice(0, 120);
+  const milestoneId = `milestone-${safeDate}`;
+  const milestoneLabel = `Day ${safeStreakDay} Milestone Extra Reward (+${milestoneBonus} pts)`.slice(
+    0,
+    120
+  );
+
+  const nowTs = Date.now();
+  const fallbackEvents: RewardEvent[] = [
+    {
+      id: dailyId,
+      dateKey: safeDate,
+      eventType: "daily",
+      points: 1,
+      streakDay: safeStreakDay,
+      label: dailyLabel,
+      createdAt: nowTs,
+    },
+    ...(milestoneBonus > 0
+      ? [
+          {
+            id: milestoneId,
+            dateKey: safeDate,
+            eventType: "milestone" as const,
+            points: milestoneBonus,
+            streakDay: safeStreakDay,
+            label: milestoneLabel,
+            createdAt: nowTs + 1,
+          },
+        ]
+      : []),
+  ];
 
   try {
     const existingDaily = await getDoc(dailyRef);
@@ -630,7 +667,6 @@ export async function recordDailyStreakReward(
       return { dailyAwarded: false, milestoneBonus: 0 };
     }
 
-    const milestoneBonus = getMilestoneBonusPoints(safeStreakDay);
     const batch = writeBatch(db);
 
     batch.set(dailyRef, {
@@ -639,12 +675,11 @@ export async function recordDailyStreakReward(
       eventType: "daily",
       points: 1,
       streakDay: safeStreakDay,
-      label: `Day ${safeStreakDay} Daily Check-In (+1 pt)`.slice(0, 120),
+      label: dailyLabel,
       createdAt: serverTimestamp(),
     });
 
     if (milestoneBonus > 0) {
-      const milestoneId = `milestone-${safeDate}`;
       const milestoneRef = doc(db, "users", userId, "rewardEvents", milestoneId);
       batch.set(milestoneRef, {
         userId,
@@ -652,10 +687,7 @@ export async function recordDailyStreakReward(
         eventType: "milestone",
         points: milestoneBonus,
         streakDay: safeStreakDay,
-        label: `Day ${safeStreakDay} Milestone Extra Reward (+${milestoneBonus} pts)`.slice(
-          0,
-          120
-        ),
+        label: milestoneLabel,
         createdAt: serverTimestamp(),
       });
     }
@@ -667,24 +699,49 @@ export async function recordDailyStreakReward(
       eventType: "daily",
       points: 1,
       streakDay: safeStreakDay,
-      label: `Day ${safeStreakDay} Daily Check-In (+1 pt)`.slice(0, 120),
+      label: dailyLabel,
     }).catch(() => {});
     if (milestoneBonus > 0) {
       void syncMongoRewardEvent({
-        id: `milestone-${safeDate}`,
+        id: milestoneId,
         dateKey: safeDate,
         eventType: "milestone",
         points: milestoneBonus,
         streakDay: safeStreakDay,
-        label: `Day ${safeStreakDay} Milestone Extra Reward (+${milestoneBonus} pts)`.slice(
-          0,
-          120
-        ),
+        label: milestoneLabel,
       }).catch(() => {});
     }
     return { dailyAwarded: true, milestoneBonus };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, dailyPath);
+  } catch {
+    // Graceful fallback to MongoDB + local state when Firestore rules/DB aren't enabled yet
+    const mongoDaily = await syncMongoRewardEvent({
+      id: dailyId,
+      dateKey: safeDate,
+      eventType: "daily",
+      points: 1,
+      streakDay: safeStreakDay,
+      label: dailyLabel,
+    }).catch(() => ({ ok: false, created: false }));
+
+    if (milestoneBonus > 0) {
+      await syncMongoRewardEvent({
+        id: milestoneId,
+        dateKey: safeDate,
+        eventType: "milestone",
+        points: milestoneBonus,
+        streakDay: safeStreakDay,
+        label: milestoneLabel,
+      }).catch(() => ({ ok: false, created: false }));
+    }
+
+    if (mongoDaily.ok && !mongoDaily.created) {
+      return { dailyAwarded: false, milestoneBonus: 0 };
+    }
+    return {
+      dailyAwarded: true,
+      milestoneBonus,
+      createdEvents: fallbackEvents,
+    };
   }
 }
 
@@ -703,8 +760,8 @@ export async function recordGameReward(
     : getTodayDateKey();
   const safeStreakDay = Math.max(1, Math.min(3650, Math.round(streakDay)));
   const eventId = `game-${safeDate}-${gameId}`;
-  const path = `users/${userId}/rewardEvents/${eventId}`;
   const ref = doc(db, "users", userId, "rewardEvents", eventId);
+  const label = `Played ${gameLabel} (+5 pts)`.slice(0, 120);
 
   try {
     const existing = await getDoc(ref);
@@ -718,7 +775,7 @@ export async function recordGameReward(
       points: 5,
       streakDay: safeStreakDay,
       gameId,
-      label: `Played ${gameLabel} (+5 pts)`.slice(0, 120),
+      label,
       createdAt: serverTimestamp(),
     });
     void syncMongoRewardEvent({
@@ -728,11 +785,20 @@ export async function recordGameReward(
       points: 5,
       streakDay: safeStreakDay,
       gameId,
-      label: `Played ${gameLabel} (+5 pts)`.slice(0, 120),
+      label,
     }).catch(() => {});
     return true;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  } catch {
+    const mongoRes = await syncMongoRewardEvent({
+      id: eventId,
+      dateKey: safeDate,
+      eventType: "game",
+      points: 5,
+      streakDay: safeStreakDay,
+      gameId,
+      label,
+    }).catch(() => ({ ok: false, created: false }));
+    return mongoRes.ok ? mongoRes.created : true;
   }
 }
 

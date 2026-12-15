@@ -297,7 +297,7 @@ export const moodScanSchema = z
 
 export const liveVoiceMessageSchema = z
   .object({
-    type: z.enum(["updateContext", "audio", "text"]).optional(),
+    type: z.enum(["updateContext", "audio", "text", "pause", "resume"]).optional(),
     audio: z
       .string()
       .max(200_000)

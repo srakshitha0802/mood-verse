@@ -2,6 +2,7 @@ import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import type { GoogleGenAI } from "@google/genai";
 import { createApp } from "../server/app.ts";
+import { liveVoiceMessageSchema } from "../server/validation.ts";
 import type { AuthenticatedUser, TokenVerifier } from "../server/auth.ts";
 import type { MongoStoreAdapter } from "../server/mongodb.ts";
 
@@ -597,5 +598,12 @@ describe("Moodverse Backend Security, RBAC, CORS, Rate Limiting & SEO", () => {
       });
     expect(ragRes.status).toBe(200);
     expect(ragRes.body.result.structuredContent.matches).toHaveLength(3);
+  });
+
+  it("validates live voice pause and resume WebSocket control frames", () => {
+    expect(liveVoiceMessageSchema.safeParse({ type: "pause" }).success).toBe(true);
+    expect(liveVoiceMessageSchema.safeParse({ type: "resume" }).success).toBe(true);
+    expect(liveVoiceMessageSchema.safeParse({ type: "updateContext", pace: "gentle" }).success).toBe(true);
+    expect(liveVoiceMessageSchema.safeParse({ type: "invalidAction" }).success).toBe(false);
   });
 });

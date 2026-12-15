@@ -86,6 +86,14 @@ import {
   updateUserProfilePrefs,
 } from "./utils/firestoreService";
 import {
+  fetchMongoCbtReframes,
+  fetchMongoDailyUpdates,
+  fetchMongoJournalEntries,
+  fetchMongoMoodEntries,
+  fetchMongoRewardEvents,
+  getMongoDbStatus,
+} from "./utils/mongoClient";
+import {
   clearAllLocalAssessmentData,
   deleteAssessmentSessionLocal,
   loadAssessmentSessions,
@@ -557,6 +565,91 @@ export default function App() {
   const currentUid = user?.uid ?? null;
   const currentUserRef = React.useRef<User | null>(user);
   currentUserRef.current = user;
+  const firestoreFallbackRef = React.useRef(false);
+  const hydratedFallbackUidRef = React.useRef<string | null>(null);
+
+  const hydrateFromMongoAndLocal = useCallback(async (targetUid: string) => {
+    firestoreFallbackRef.current = true;
+    const localDaily = readLocalJson<DailyUpdate[]>(`mv_local_${targetUid}_daily`, []);
+    const localMoods = readLocalJson<MoodEntry[]>(`mv_local_${targetUid}_moods`, []);
+    const localJournals = readLocalJson<JournalEntry[]>(`mv_local_${targetUid}_journals`, []);
+    const localCbt = readLocalJson<CbtReframe[]>(`mv_local_${targetUid}_cbt`, []);
+    const localVoice = readLocalJson<VoiceSessionNote[]>(`mv_local_${targetUid}_voice`, []);
+    const localRewards = readLocalJson<RewardEvent[]>(`mv_local_${targetUid}_rewards`, []);
+
+    const [mDaily, mMoods, mJournals, mCbt, mRewards, mStatus] = await Promise.all([
+      fetchMongoDailyUpdates().catch(() => null),
+      fetchMongoMoodEntries().catch(() => null),
+      fetchMongoJournalEntries().catch(() => null),
+      fetchMongoCbtReframes().catch(() => null),
+      fetchMongoRewardEvents().catch(() => null),
+      getMongoDbStatus().catch(() => null),
+    ]);
+
+    if (currentUserRef.current?.uid !== targetUid) return;
+
+    const mergeByKey = <T,>(
+      primary: T[] | null,
+      secondary: T[],
+      getKey: (item: T) => string,
+      sortFn: (a: T, b: T) => number
+    ): T[] => {
+      const map = new Map<string, T>();
+      for (const item of secondary) map.set(getKey(item), item);
+      for (const item of primary ?? []) map.set(getKey(item), item);
+      return Array.from(map.values()).sort(sortFn);
+    };
+
+    const mergedDaily = mergeByKey(
+      mDaily,
+      localDaily,
+      (d) => d.dateKey,
+      (a, b) => b.dateKey.localeCompare(a.dateKey)
+    );
+    const mergedMoods = mergeByKey(
+      mMoods,
+      localMoods,
+      (m) => m.id,
+      (a, b) => b.timestamp - a.timestamp
+    );
+    const mergedJournals = mergeByKey(
+      mJournals,
+      localJournals,
+      (j) => j.id,
+      (a, b) => b.createdAt - a.createdAt
+    );
+    const mergedCbt = mergeByKey(
+      mCbt,
+      localCbt,
+      (c) => c.id,
+      (a, b) => b.createdAt - a.createdAt
+    );
+    const mergedRewards = mergeByKey(
+      mRewards,
+      localRewards,
+      (r) => r.id,
+      (a, b) => b.createdAt - a.createdAt
+    );
+
+    setDailyUpdates(mergedDaily);
+    setMoodHistory(mergedMoods);
+    setJournalEntries(mergedJournals);
+    setCbtReframes(mergedCbt);
+    setVoiceSessions(localVoice);
+    setRewardEvents(mergedRewards);
+
+    writeLocalJson(`mv_local_${targetUid}_daily`, mergedDaily);
+    writeLocalJson(`mv_local_${targetUid}_moods`, mergedMoods);
+    writeLocalJson(`mv_local_${targetUid}_journals`, mergedJournals);
+    writeLocalJson(`mv_local_${targetUid}_cbt`, mergedCbt);
+    writeLocalJson(`mv_local_${targetUid}_rewards`, mergedRewards);
+
+    setDailyUpdatesLoaded(true);
+    setRewardsLoaded(true);
+    if (mStatus?.connected) {
+      setSyncError(null);
+    }
+  }, []);
 
   // Bootstrap profile: Firestore when verified, instant local-first profile while awaiting verification
   useEffect(() => {
@@ -564,6 +657,8 @@ export default function App() {
     if (!authReady || !currentUid || !activeUser) return;
     let cancelled = false;
     const uid = currentUid;
+    firestoreFallbackRef.current = false;
+    hydratedFallbackUidRef.current = null;
 
     if (!emailVerified) {
       let initialGoal = "Build calm daily habits and emotional clarity";
@@ -701,7 +796,11 @@ export default function App() {
         setProfileReady(true);
       } catch (err: unknown) {
         if (!cancelled) {
-          const fallbackProfile: UserProfile = {
+          const savedLocalProfile = readLocalJson<UserProfile | null>(
+            `mv_local_${uid}_profile`,
+            null
+          );
+          const fallbackProfile: UserProfile = savedLocalProfile ?? {
             userId: uid,
             displayName:
               activeUser.displayName || activeUser.email?.split("@")[0] || "Moodverse Member",
@@ -716,11 +815,19 @@ export default function App() {
             updatedAt: Date.now(),
           };
           setProfile((prev) => prev ?? fallbackProfile);
+          setReminders({
+            enabled: Boolean(fallbackProfile.reminderEnabled),
+            time: fallbackProfile.reminderTime || "20:00",
+            frequency: fallbackProfile.reminderFrequency || "Daily",
+            ...loadCareNotificationPrefs(uid),
+          });
+          hydratedFallbackUidRef.current = uid;
+          void hydrateFromMongoAndLocal(uid);
           const msg = err instanceof Error ? err.message : "";
           setSyncError(
             msg.includes("permission-denied") || msg.includes("Missing or insufficient permissions")
-              ? "Cloud Firestore sync needs Firestore Database + firestore.rules enabled in Firebase Console. Your session still works locally."
-              : "Unable to sync your profile right now. You can continue using Moodverse and retry shortly."
+              ? null
+              : "Using MongoDB & local sync while cloud Firestore reconnects."
           );
           setProfileReady(true);
         }
@@ -731,7 +838,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, currentUid, emailVerified, syncRetryTick]);
+  }, [authReady, currentUid, emailVerified, syncRetryTick, hydrateFromMongoAndLocal]);
 
   // Real-time Firestore listeners once auth, email verification & profile are ready
   useEffect(() => {
@@ -740,9 +847,11 @@ export default function App() {
     const uid = currentUid;
     const handleSubError = () => {
       if (!active) return;
-      setSyncError(
-        "Some wellness records could not sync in real time. Check your connection or tap Retry Sync."
-      );
+      firestoreFallbackRef.current = true;
+      if (hydratedFallbackUidRef.current !== uid) {
+        hydratedFallbackUidRef.current = uid;
+        void hydrateFromMongoAndLocal(uid);
+      }
     };
 
     const unsubs = [
@@ -804,7 +913,7 @@ export default function App() {
         }
       });
     };
-  }, [authReady, currentUid, emailVerified, profileReady, syncRetryTick]);
+  }, [authReady, currentUid, emailVerified, profileReady, syncRetryTick, hydrateFromMongoAndLocal]);
 
   const todayKey = getTodayDateKey();
   const todayUpdate = useMemo(
@@ -997,6 +1106,18 @@ export default function App() {
       }
 
       const res = await recordDailyStreakReward(activeUid, todayKey, nextDay);
+      if (res.createdEvents && res.createdEvents.length > 0) {
+        firestoreFallbackRef.current = true;
+        setRewardEvents((prev) => {
+          const map = new Map(prev.map((e) => [e.id, e]));
+          for (const ev of res.createdEvents ?? []) {
+            if (!map.has(ev.id)) map.set(ev.id, ev);
+          }
+          const next = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+          writeLocalJson(`mv_local_${activeUid}_rewards`, next);
+          return next;
+        });
+      }
       if (res.dailyAwarded) {
         playSoftChime(res.milestoneBonus > 0 ? 659.25 : 523.25, 0.9, 0.12);
         showRewardToast(
@@ -1016,9 +1137,51 @@ export default function App() {
         }
       }
     } catch {
-      setSyncError(
-        "Could not record today's streak reward right now. Please try again."
-      );
+      const dailyId = `daily-${todayKey}`;
+      const bonus = getMilestoneBonusPoints(nextDay);
+      const milestoneId = `milestone-${todayKey}-d${nextDay}`;
+      const now = Date.now();
+      let awardedLocally = false;
+      setRewardEvents((prev) => {
+        if (prev.some((e) => e.id === dailyId)) return prev;
+        awardedLocally = true;
+        const added: RewardEvent[] = [
+          {
+            id: dailyId,
+            dateKey: todayKey,
+            eventType: "daily",
+            points: DAILY_CHECKIN_POINTS,
+            streakDay: nextDay,
+            label: `Day ${nextDay} App Streak (+${DAILY_CHECKIN_POINTS} pt)`,
+            createdAt: now,
+          },
+        ];
+        if (bonus > 0) {
+          added.push({
+            id: milestoneId,
+            dateKey: todayKey,
+            eventType: "milestone",
+            points: bonus,
+            streakDay: nextDay,
+            label: `Day ${nextDay} Milestone Bonus (+${bonus} pts)`,
+            createdAt: now + 1,
+          });
+        }
+        const next = [...added, ...prev].sort((a, b) => b.createdAt - a.createdAt);
+        writeLocalJson(`mv_local_${activeUid}_rewards`, next);
+        return next;
+      });
+      if (awardedLocally) {
+        playSoftChime(bonus > 0 ? 659.25 : 523.25, 0.9, 0.12);
+        showRewardToast(
+          bonus > 0
+            ? `Day ${nextDay} Milestone! +${DAILY_CHECKIN_POINTS + bonus} pts`
+            : `Day ${nextDay} Streak Active · +${DAILY_CHECKIN_POINTS} pt`,
+          bonus > 0
+            ? `Extra +${bonus} milestone reward unlocked on top of your daily +1!`
+            : `Your daily streak is active. Play a relief game for +${GAME_SESSION_POINTS} pts.`
+        );
+      }
     } finally {
       setClaimingDaily(false);
     }
@@ -1081,6 +1244,25 @@ export default function App() {
           streakDay
         );
         if (awarded) {
+          const eventId = `game-${todayKey}-${gameId}`;
+          setRewardEvents((prev) => {
+            if (prev.some((e) => e.id === eventId)) return prev;
+            const next: RewardEvent[] = [
+              {
+                id: eventId,
+                dateKey: todayKey,
+                eventType: "game" as const,
+                points: GAME_SESSION_POINTS,
+                streakDay,
+                gameId,
+                label: `Played ${gameLabel} (+${GAME_SESSION_POINTS} pts)`,
+                createdAt: Date.now(),
+              },
+              ...prev,
+            ].sort((a, b) => b.createdAt - a.createdAt);
+            writeLocalJson(`mv_local_${activeUid}_rewards`, next);
+            return next;
+          });
           playSoftChime(587.33, 0.85, 0.12);
           showRewardToast(
             `+${GAME_SESSION_POINTS} Game Reward Earned`,
@@ -1089,10 +1271,35 @@ export default function App() {
         }
         return awarded;
       } catch {
-        setSyncError(
-          "Could not save your +5 game reward right now. Please try again."
-        );
-        return false;
+        const eventId = `game-${todayKey}-${gameId}`;
+        let added = false;
+        setRewardEvents((prev) => {
+          if (prev.some((e) => e.id === eventId)) return prev;
+          added = true;
+          const next: RewardEvent[] = [
+            {
+              id: eventId,
+              dateKey: todayKey,
+              eventType: "game" as const,
+              points: GAME_SESSION_POINTS,
+              streakDay,
+              gameId,
+              label: `Played ${gameLabel} (+${GAME_SESSION_POINTS} pts)`,
+              createdAt: Date.now(),
+            },
+            ...prev,
+          ].sort((a, b) => b.createdAt - a.createdAt);
+          writeLocalJson(`mv_local_${activeUid}_rewards`, next);
+          return next;
+        });
+        if (added) {
+          playSoftChime(587.33, 0.85, 0.12);
+          showRewardToast(
+            `+${GAME_SESSION_POINTS} Game Reward Earned`,
+            `Played ${gameLabel} — added to your interactivity & calm recovery score.`
+          );
+        }
+        return added;
       }
     },
     [
@@ -1426,7 +1633,7 @@ export default function App() {
   };
 
   const handleSaveDaily = async (update: Omit<DailyUpdate, "updatedAt">) => {
-    if (!emailVerified) {
+    const applyLocalDaily = () => {
       setDailyUpdates((prev) => {
         const nextItem: DailyUpdate = { ...update, updatedAt: Date.now() };
         const filtered = prev.filter((item) => item.dateKey !== update.dateKey);
@@ -1436,87 +1643,121 @@ export default function App() {
         writeLocalJson(`mv_local_${uid}_daily`, next);
         return next;
       });
+    };
+    if (!emailVerified) {
+      applyLocalDaily();
       return;
     }
-    await runSafe(() => saveDailyUpdate(uid, update), "save your daily update");
+    await runSafe(async () => {
+      await saveDailyUpdate(uid, update);
+      applyLocalDaily();
+    }, "save your daily update");
   };
 
   const handleUpdateGoal = async (goal: string) => {
-    if (!emailVerified) {
+    const applyLocalGoal = () => {
       setProfile((prev) => {
         if (!prev) return prev;
         const next = { ...prev, wellnessGoal: goal, updatedAt: Date.now() };
         writeLocalJson(`mv_local_${uid}_profile`, next);
         return next;
       });
+    };
+    if (!emailVerified) {
+      applyLocalGoal();
       return;
     }
-    await runSafe(async () => {
+    applyLocalGoal();
+    try {
       await updateUserProfilePrefs(uid, { wellnessGoal: goal });
-      setProfile((prev) => (prev ? { ...prev, wellnessGoal: goal } : prev));
-    }, "update your wellness goal");
+    } catch {
+      // Profile goal already persisted locally
+    }
   };
 
   const handleSaveMood = (entry: MoodEntry) => {
-    if (!emailVerified) {
+    const applyLocalMood = () => {
       setMoodHistory((prev) => {
+        if (prev.some((m) => m.id === entry.id)) return prev;
         const next = [entry, ...prev];
         writeLocalJson(`mv_local_${uid}_moods`, next);
         return next;
       });
+    };
+    if (!emailVerified) {
+      applyLocalMood();
       return;
     }
-    void runSafe(() => addMoodEntry(uid, entry), "save your mood check-in");
+    void runSafe(async () => {
+      await addMoodEntry(uid, entry);
+      applyLocalMood();
+    }, "save your mood check-in");
   };
 
   const handleDeleteMood = (id: string) => {
-    if (!emailVerified) {
+    const applyLocalDeleteMood = () => {
       setMoodHistory((prev) => {
         const next = prev.filter((item) => item.id !== id);
         writeLocalJson(`mv_local_${uid}_moods`, next);
         return next;
       });
+    };
+    if (!emailVerified) {
+      applyLocalDeleteMood();
       return;
     }
-    void runSafe(() => removeMoodEntry(uid, id), "delete that mood entry");
+    void runSafe(async () => {
+      await removeMoodEntry(uid, id);
+      applyLocalDeleteMood();
+    }, "delete that mood entry");
   };
 
   const handleAddJournal = (entry: JournalEntry) => {
-    if (!emailVerified) {
+    const applyLocalJournal = () => {
       setJournalEntries((prev) => {
+        if (prev.some((j) => j.id === entry.id)) return prev;
         const next = [entry, ...prev];
         writeLocalJson(`mv_local_${uid}_journals`, next);
         return next;
       });
+    };
+    if (!emailVerified) {
+      applyLocalJournal();
       return;
     }
-    void runSafe(() => addJournalEntry(uid, entry), "save your journal entry");
+    void runSafe(async () => {
+      await addJournalEntry(uid, entry);
+      applyLocalJournal();
+    }, "save your journal entry");
   };
 
   const handleDeleteJournal = (id: string) => {
-    if (!emailVerified) {
+    const applyLocalDeleteJournal = () => {
       setJournalEntries((prev) => {
         const next = prev.filter((item) => item.id !== id);
         writeLocalJson(`mv_local_${uid}_journals`, next);
         return next;
       });
+    };
+    if (!emailVerified) {
+      applyLocalDeleteJournal();
       return;
     }
-    void runSafe(
-      () => removeJournalEntry(uid, id),
-      "delete that journal entry"
-    );
+    void runSafe(async () => {
+      await removeJournalEntry(uid, id);
+      applyLocalDeleteJournal();
+    }, "delete that journal entry");
   };
 
   const handleSaveReframe = async (
     item: Omit<CbtReframe, "id" | "createdAt">
   ) => {
-    if (!emailVerified) {
+    const applyLocalReframe = (reframeId = `cbt-local-${Date.now()}`) => {
       setCbtReframes((prev) => {
         const next: CbtReframe[] = [
           {
             ...item,
-            id: `cbt-local-${Date.now()}`,
+            id: reframeId,
             createdAt: Date.now(),
           },
           ...prev,
@@ -1524,27 +1765,41 @@ export default function App() {
         writeLocalJson(`mv_local_${uid}_cbt`, next);
         return next;
       });
+    };
+    if (!emailVerified) {
+      applyLocalReframe();
       return;
     }
-    await runSafe(() => addCbtReframe(uid, item), "save your CBT reframe");
+    await runSafe(async () => {
+      await addCbtReframe(uid, item);
+      if (firestoreFallbackRef.current) {
+        applyLocalReframe();
+      }
+    }, "save your CBT reframe");
   };
 
   const handleDeleteReframe = async (id: string) => {
-    if (!emailVerified) {
+    const applyLocalDeleteReframe = () => {
       setCbtReframes((prev) => {
         const next = prev.filter((item) => item.id !== id);
         writeLocalJson(`mv_local_${uid}_cbt`, next);
         return next;
       });
+    };
+    if (!emailVerified) {
+      applyLocalDeleteReframe();
       return;
     }
-    await runSafe(() => removeCbtReframe(uid, id), "delete that CBT reframe");
+    await runSafe(async () => {
+      await removeCbtReframe(uid, id);
+      applyLocalDeleteReframe();
+    }, "delete that CBT reframe");
   };
 
   const handleSaveVoiceSession = async (
     note: Omit<VoiceSessionNote, "id" | "createdAt">
   ) => {
-    if (!emailVerified) {
+    const applyLocalVoice = () => {
       setVoiceSessions((prev) => {
         const next: VoiceSessionNote[] = [
           {
@@ -1557,51 +1812,61 @@ export default function App() {
         writeLocalJson(`mv_local_${uid}_voice`, next);
         return next;
       });
+    };
+    if (!emailVerified || firestoreFallbackRef.current) {
+      applyLocalVoice();
       return;
     }
-    await runSafe(
-      () => addVoiceSessionNote(uid, note),
-      "save your voice session note"
-    );
+    try {
+      await addVoiceSessionNote(uid, note);
+    } catch {
+      firestoreFallbackRef.current = true;
+      applyLocalVoice();
+    }
   };
 
   const handleDeleteVoiceSession = async (id: string) => {
-    if (!emailVerified) {
+    const applyLocalDeleteVoice = () => {
       setVoiceSessions((prev) => {
         const next = prev.filter((item) => item.id !== id);
         writeLocalJson(`mv_local_${uid}_voice`, next);
         return next;
       });
+    };
+    if (!emailVerified || firestoreFallbackRef.current || id.startsWith("voice-local-")) {
+      applyLocalDeleteVoice();
       return;
     }
-    await runSafe(
-      () => removeVoiceSessionNote(uid, id),
-      "delete that voice session note"
-    );
+    try {
+      await removeVoiceSessionNote(uid, id);
+      applyLocalDeleteVoice();
+    } catch {
+      firestoreFallbackRef.current = true;
+      applyLocalDeleteVoice();
+    }
   };
 
   const handleUpdateReminders = (settings: ReminderSettings) => {
     setReminders(settings);
     saveCareNotificationPrefs(uid, settings);
-    if (!emailVerified) {
-      setProfile((prev) => {
-        if (!prev) return prev;
-        const next: UserProfile = {
-          ...prev,
-          reminderEnabled: settings.enabled,
-          reminderTime: settings.time,
-          reminderFrequency: settings.frequency,
-          updatedAt: Date.now(),
-        };
-        writeLocalJson(`mv_local_${uid}_profile`, next);
-        return next;
-      });
+    setProfile((prev) => {
+      if (!prev) return prev;
+      const next: UserProfile = {
+        ...prev,
+        reminderEnabled: settings.enabled,
+        reminderTime: settings.time,
+        reminderFrequency: settings.frequency,
+        updatedAt: Date.now(),
+      };
+      writeLocalJson(`mv_local_${uid}_profile`, next);
+      return next;
+    });
+    if (!emailVerified || firestoreFallbackRef.current) {
       return;
     }
-    void runSafe(
-      () => updateUserProfilePrefs(uid, { reminders: settings }),
-      "update reminder preferences"
-    );
+    void updateUserProfilePrefs(uid, { reminders: settings }).catch(() => {
+      firestoreFallbackRef.current = true;
+    });
   };
 
   const handlePersistAssessmentSession = (session: WellnessAssessmentSession) => {

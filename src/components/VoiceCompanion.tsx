@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Mic,
   MicOff,
+  Pause,
+  Play,
   PhoneOff,
   Volume2,
   BookmarkCheck,
@@ -340,6 +342,7 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
 
   const [connState, setConnState] = useState<ConnectionState>("idle");
   const [isMuted, setIsMuted] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -372,6 +375,7 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const isMutedRef = useRef(false);
+  const isPausedRef = useRef(false);
   const nextPlayTimeRef = useRef(0);
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const speakingTimerRef = useRef<number | null>(null);
@@ -379,7 +383,14 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
 
   useEffect(() => {
     isMutedRef.current = isMuted;
-  }, [isMuted]);
+    isPausedRef.current = isPaused;
+    if (streamRef.current) {
+      const micActive = !isMuted && !isPaused;
+      streamRef.current.getAudioTracks().forEach((track) => {
+        track.enabled = micActive;
+      });
+    }
+  }, [isMuted, isPaused]);
 
   // Keep voice synced when switching persona before connecting
   const handleSelectPersona = (next: PersonaOption) => {
@@ -438,12 +449,12 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
 
   // Session duration timer
   useEffect(() => {
-    if (connState !== "connected") return;
+    if (connState !== "connected" || isPaused) return;
     const id = window.setInterval(() => {
       setDurationSec((s) => s + 1);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [connState]);
+  }, [connState, isPaused]);
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -504,6 +515,36 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
 
     setMicLevel(0);
     setIsSpeaking(false);
+    isPausedRef.current = false;
+    setIsPaused(false);
+  }, [stopAllPlayback]);
+
+  const togglePause = useCallback(() => {
+    setIsPaused((prev) => {
+      const nextPaused = !prev;
+      isPausedRef.current = nextPaused;
+      if (nextPaused) {
+        stopAllPlayback();
+        setMicLevel(0);
+        if (speakingTimerRef.current) {
+          window.clearTimeout(speakingTimerRef.current);
+          speakingTimerRef.current = null;
+        }
+        void outputCtxRef.current?.suspend().catch(() => {});
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: "pause" }));
+        }
+      } else {
+        if (outputCtxRef.current) {
+          void outputCtxRef.current.resume().catch(() => {});
+          nextPlayTimeRef.current = outputCtxRef.current.currentTime;
+        }
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: "resume" }));
+        }
+      }
+      return nextPaused;
+    });
   }, [stopAllPlayback]);
 
   useEffect(() => {
@@ -511,6 +552,7 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
   }, [cleanupSession]);
 
   const schedulePcmPlayback = useCallback((base64Audio: string) => {
+    if (isPausedRef.current) return;
     const ctx = outputCtxRef.current;
     if (!ctx) return;
 
@@ -582,6 +624,8 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
     setNoteSaved(false);
     setDurationSec(0);
     setTranscript([]);
+    isPausedRef.current = false;
+    setIsPaused(false);
     setConnState("connecting");
 
     try {
@@ -654,7 +698,7 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
 
               processor.onaudioprocess = (audioEvent) => {
                 if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-                if (isMutedRef.current) {
+                if (isMutedRef.current || isPausedRef.current) {
                   setMicLevel(0);
                   return;
                 }
@@ -675,7 +719,9 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
               processor.connect(inputCtxRef.current.destination);
             }
           } else if (msg.type === "audio" && msg.audio) {
-            schedulePcmPlayback(msg.audio);
+            if (!isPausedRef.current) {
+              schedulePcmPlayback(msg.audio);
+            }
           } else if (msg.type === "interrupted") {
             stopAllPlayback();
           } else if (msg.type === "inputTranscript" && msg.text) {
@@ -704,7 +750,9 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
       };
 
       ws.onclose = () => {
-        setConnState((prev) => (prev === "connecting" ? "error" : "idle"));
+        setConnState((prev) =>
+          prev === "error" ? "error" : prev === "connecting" ? "error" : "idle"
+        );
       };
     } catch (err: unknown) {
       cleanupSession();
@@ -727,6 +775,14 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
   const sendTextPrompt = (prompt: string) => {
     const clean = prompt.trim();
     if (!clean || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    if (isPausedRef.current) {
+      isPausedRef.current = false;
+      setIsPaused(false);
+      if (outputCtxRef.current) {
+        void outputCtxRef.current.resume().catch(() => {});
+        nextPlayTimeRef.current = outputCtxRef.current.currentTime;
+      }
+    }
     wsRef.current.send(JSON.stringify({ text: clean }));
     appendTranscriptChunk("user", clean);
     setWhisperText("");
@@ -1066,16 +1122,20 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
               {connState === "idle" && `Ready whenever you are`}
               {connState === "connecting" && `Calling ${activePersonaDisplayName}...`}
               {connState === "connected" &&
-                (isMuted
-                  ? "Microphone muted — tap unmute anytime"
-                  : isSpeaking
-                    ? `${activePersonaDisplayName} is speaking softly...`
-                    : `${activePersonaDisplayName} is listening with care...`)}
+                (isPaused
+                  ? "Call paused — tap Resume anytime"
+                  : isMuted
+                    ? "Microphone muted — tap unmute anytime"
+                    : isSpeaking
+                      ? `${activePersonaDisplayName} is speaking softly...`
+                      : `${activePersonaDisplayName} is listening with care...`)}
               {connState === "error" && "Connection paused"}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {connState === "connected"
-                ? `Speaking in ${activeLanguage.label}—you can switch languages above anytime.`
+                ? isPaused
+                  ? "Voice audio and microphone are paused until you resume."
+                  : `Speaking in ${activeLanguage.label}—you can switch languages above anytime.`
                 : `${activePersonaDisplayName} will warmly say hello in ${activeLanguage.label} once connected.`}
             </p>
           </div>
@@ -1098,7 +1158,31 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
               <>
                 <button
                   type="button"
+                  onClick={togglePause}
+                  aria-pressed={isPaused}
+                  className={`inline-flex items-center gap-2 rounded-2xl border px-5 py-3 text-sm font-semibold transition-colors cursor-pointer min-h-[48px] ${
+                    isPaused
+                      ? "border-indigo-300 dark:border-indigo-600 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-200"
+                      : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  {isPaused ? (
+                    <>
+                      <Play className="h-4 w-4" />
+                      Resume
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      Pause
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setIsMuted((m) => !m)}
+                  aria-pressed={isMuted}
                   className={`inline-flex items-center gap-2 rounded-2xl border px-5 py-3 text-sm font-semibold transition-colors cursor-pointer min-h-[48px] ${
                     isMuted
                       ? "border-amber-300 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200"
