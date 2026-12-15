@@ -416,6 +416,32 @@ export const mongoRewardEventCreateSchema = z
   })
   .strict();
 
+export const mongoVoiceSessionCreateSchema = z
+  .object({
+    id: safeRecordIdSchema.optional(),
+    modality: z.enum(ALLOWED_MODALITIES).default("empathetic"),
+    voiceName: sanitizedString(1, 48),
+    durationSec: z.number().int().min(0).max(7200),
+    transcriptSummary: sanitizedString(1, 4000),
+    createdAt: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const mongoUserProfileUpsertSchema = z
+  .object({
+    displayName: optionalSanitizedString(120),
+    email: optionalSanitizedString(160),
+    wellnessGoal: optionalSanitizedString(200),
+    preferredModality: z.enum(ALLOWED_MODALITIES).optional(),
+    reminderEnabled: z.boolean().optional(),
+    reminderTime: z
+      .string()
+      .regex(/^[0-2][0-9]:[0-5][0-9]$/)
+      .optional(),
+    reminderFrequency: z.enum(["Daily", "Weekdays", "Twice Daily"]).optional(),
+  })
+  .strict();
+
 export type AuraChatInput = z.infer<typeof auraChatSchema>;
 export type AuraReframeInput = z.infer<typeof auraReframeSchema>;
 export type AuraPlanInput = z.infer<typeof auraPlanSchema>;

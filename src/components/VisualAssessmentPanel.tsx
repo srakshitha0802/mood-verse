@@ -82,14 +82,55 @@ export const VisualAssessmentPanel: React.FC<VisualAssessmentPanelProps> = ({
 
   useEffect(() => {
     return () => {
-      stopCamera();
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
 
+  // Reliably bind active MediaStream whenever <video> mounts without fragile timeouts
+  useEffect(() => {
+    if (!cameraActive || !streamRef.current) return;
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    if (!video) return;
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+    }
+    const ensurePlay = () => {
+      void video.play().catch(() => {
+        // Autoplay/play can reject transiently before metadata settles
+      });
+    };
+    ensurePlay();
+    video.addEventListener("loadedmetadata", ensurePlay);
+    return () => {
+      video.removeEventListener("loadedmetadata", ensurePlay);
+    };
+  }, [cameraActive]);
+
   const startLiveCamera = async () => {
     setCameraError(null);
     setCameraLoading(true);
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
     trackerRef.current.reset(false);
     latestFaceCountRef.current = 0;
     latestLandmarksRef.current = null;
@@ -99,72 +140,118 @@ export const VisualAssessmentPanel: React.FC<VisualAssessmentPanelProps> = ({
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error(
-          "Camera access is not supported in this browser. You can upload a photo or use the Text Assessment."
+          typeof window !== "undefined" && !window.isSecureContext
+            ? "Live camera requires HTTPS (or localhost). Open Moodverse over HTTPS, upload a photo, or use Text Assessment."
+            : "Camera access is not supported in this browser. You can upload a photo or use the Text Assessment."
         );
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "user",
-          width: { ideal: 640 },
-          height: { ideal: 480 },
+
+      const attemptConstraints: MediaStreamConstraints[] = [
+        {
+          video: {
+            facingMode: { ideal: "user" },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
+          audio: false,
         },
-        audio: false,
-      });
-      streamRef.current = stream;
-      setCameraActive(true);
+        { video: { facingMode: "user" }, audio: false },
+        { video: true, audio: false },
+      ];
 
-      // Wait briefly for video element mount & metadata
-      await new Promise((r) => setTimeout(r, 80));
-      const video = videoRef.current;
-      if (video) {
-        video.srcObject = stream;
-        await video.play();
-      }
-
-      // Warm singleton MediaPipe video landmarker and begin lightweight tracking loop
-      const landmarker = await getVideoFaceLandmarker();
-      let lastTs = -1;
-      const tick = () => {
-        const v = videoRef.current;
-        if (!v || !streamRef.current) return;
-        if (v.readyState >= 2 && v.videoWidth > 0) {
-          const now = performance.now();
-          if (now - lastTs >= 120) {
-            lastTs = now;
-            try {
-              const res = landmarker.detectForVideo(v, now);
-              const count = res.faceLandmarks?.length ?? 0;
-              latestFaceCountRef.current = count;
-              if (count === 1) {
-                const det = trackerRef.current.ingest(res, Date.now(), false);
-                if (det) {
-                  latestLandmarksRef.current = det.landmarks;
-                  latestBlendshapesRef.current = det.blendshapes;
-                  setLiveFramesSampled(det.biometrics.framesAnalyzed ?? 1);
-                }
-              } else {
-                latestLandmarksRef.current = res.faceLandmarks?.[0] ?? null;
-                latestBlendshapesRef.current = res.faceBlendshapes?.[0]?.categories;
-              }
-            } catch {
-              // ignore transient frame errors
-            }
+      let stream: MediaStream | null = null;
+      let lastError: unknown = null;
+      for (const constraints of attemptConstraints) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastError = err;
+          const name = err instanceof DOMException ? err.name : "";
+          if (name === "NotAllowedError" || name === "SecurityError") {
+            break;
           }
         }
+      }
+
+      if (!stream) {
+        throw lastError instanceof Error
+          ? lastError
+          : new Error("Could not access the device camera.");
+      }
+
+      streamRef.current = stream;
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          stopCamera();
+          setCameraError("Camera feed ended unexpectedly. Tap Start Live Camera to reconnect.");
+        };
+      }
+      setCameraActive(true);
+
+      // Warm singleton MediaPipe video landmarker non-destructively (camera stays open even if WASM falls back)
+      try {
+        const landmarker = await getVideoFaceLandmarker();
+        if (!streamRef.current) return;
+        let lastTs = -1;
+        const tick = () => {
+          const v = videoRef.current;
+          if (!v || !streamRef.current) return;
+          if (v.readyState >= 2 && v.videoWidth > 0) {
+            const now = performance.now();
+            if (now - lastTs >= 120) {
+              lastTs = now;
+              try {
+                const res = landmarker.detectForVideo(v, now);
+                const count = res.faceLandmarks?.length ?? 0;
+                latestFaceCountRef.current = count;
+                if (count === 1) {
+                  const det = trackerRef.current.ingest(res, Date.now(), false);
+                  if (det) {
+                    latestLandmarksRef.current = det.landmarks;
+                    latestBlendshapesRef.current = det.blendshapes;
+                    setLiveFramesSampled(det.biometrics.framesAnalyzed ?? 1);
+                  }
+                } else {
+                  latestLandmarksRef.current = res.faceLandmarks?.[0] ?? null;
+                  latestBlendshapesRef.current = res.faceBlendshapes?.[0]?.categories;
+                }
+              } catch {
+                // ignore transient frame errors
+              }
+            }
+          }
+          rafRef.current = requestAnimationFrame(tick);
+        };
         rafRef.current = requestAnimationFrame(tick);
-      };
-      rafRef.current = requestAnimationFrame(tick);
+      } catch {
+        setCameraError(
+          "Live camera preview is active, but the on-device landmark model could not load. You can still capture a frame or upload a photo."
+        );
+      }
     } catch (err) {
       stopCamera();
+      const errName = err instanceof DOMException ? err.name : "";
       const msg =
         err instanceof Error
           ? err.message
           : "Camera permission was denied or no camera was found.";
-      setCameraError(
-        /denied|notallowed|permission/i.test(msg)
-          ? "Camera permission was denied. Allow camera access in your browser, upload a single-person photo, or use the Text Assessment."
-          : msg
-      );
+      if (errName === "NotAllowedError" || errName === "SecurityError" || /denied|notallowed|permission/i.test(msg)) {
+        setCameraError(
+          "Camera permission was denied. Allow camera access in your browser, upload a single-person photo, or use the Text Assessment."
+        );
+      } else if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+        setCameraError(
+          "No camera hardware was detected on this device. Upload a photo or use the Text Assessment."
+        );
+      } else if (errName === "NotReadableError" || errName === "TrackStartError") {
+        setCameraError(
+          "Your camera is currently in use by another app or tab. Close it and try again, or upload a photo."
+        );
+      } else {
+        setCameraError(msg);
+      }
     } finally {
       setCameraLoading(false);
     }
@@ -409,6 +496,7 @@ export const VisualAssessmentPanel: React.FC<VisualAssessmentPanelProps> = ({
             <div className="relative">
               <video
                 ref={videoRef}
+                autoPlay
                 playsInline
                 muted
                 className="w-full max-h-72 object-cover -scale-x-100"

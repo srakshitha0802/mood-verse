@@ -76,21 +76,32 @@ async function fetchGooglePublicCerts(
   if (!forceRefresh && certCache && certCache.expiresAt > now) {
     return certCache.certs;
   }
-  const res = await fetch(GOOGLE_CERTS_URL, {
-    headers: { Accept: "application/json" },
-  });
-  if (!res.ok) {
-    throw new Error(`Unable to fetch Firebase public keys (HTTP ${res.status}).`);
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch(GOOGLE_CERTS_URL, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) {
+        throw new Error(`Unable to fetch Firebase public keys (HTTP ${res.status}).`);
+      }
+      const certs = (await res.json()) as Record<string, string>;
+      const cacheControl = res.headers.get("cache-control") || "";
+      const maxAgeMatch = /max-age=(\d+)/i.exec(cacheControl);
+      const ttlSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+      certCache = {
+        certs,
+        expiresAt: now + ttlSec * 1000,
+      };
+      return certs;
+    } catch (err) {
+      lastErr = err;
+    }
   }
-  const certs = (await res.json()) as Record<string, string>;
-  const cacheControl = res.headers.get("cache-control") || "";
-  const maxAgeMatch = /max-age=(\d+)/i.exec(cacheControl);
-  const ttlSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
-  certCache = {
-    certs,
-    expiresAt: now + ttlSec * 1000,
-  };
-  return certs;
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error("Unable to fetch Firebase public keys.");
 }
 
 export function deriveUserRole(claims: {

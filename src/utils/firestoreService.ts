@@ -38,12 +38,15 @@ import {
   deleteMongoCbtReframe,
   deleteMongoJournalEntry,
   deleteMongoMoodEntry,
+  deleteMongoVoiceSession,
   getMongoDbStatus,
   syncMongoCbtReframe,
   syncMongoDailyUpdate,
   syncMongoJournalEntry,
   syncMongoMoodEntry,
   syncMongoRewardEvent,
+  syncMongoUserProfile,
+  syncMongoVoiceSession,
 } from "./mongoClient";
 
 function tsToMillis(val: unknown): number {
@@ -174,8 +177,39 @@ export async function updateUserProfilePrefs(
   try {
     await updateDoc(ref, payload);
   } catch (error) {
+    const mongoSynced = await syncMongoUserProfile({
+      ...(updates.wellnessGoal !== undefined
+        ? { wellnessGoal: String(payload.wellnessGoal) }
+        : {}),
+      ...(updates.preferredModality !== undefined
+        ? { preferredModality: updates.preferredModality }
+        : {}),
+      ...(updates.reminders
+        ? {
+            reminderEnabled: Boolean(payload.reminderEnabled),
+            reminderTime: String(payload.reminderTime),
+            reminderFrequency: updates.reminders.frequency,
+          }
+        : {}),
+    }).catch(() => false);
+    if (mongoSynced) return;
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+  void syncMongoUserProfile({
+    ...(updates.wellnessGoal !== undefined
+      ? { wellnessGoal: String(payload.wellnessGoal) }
+      : {}),
+    ...(updates.preferredModality !== undefined
+      ? { preferredModality: updates.preferredModality }
+      : {}),
+    ...(updates.reminders
+      ? {
+          reminderEnabled: Boolean(payload.reminderEnabled),
+          reminderTime: String(payload.reminderTime),
+          reminderFrequency: updates.reminders.frequency,
+        }
+      : {}),
+  }).catch(() => {});
 }
 
 // --- Daily Updates (single-field equality query + client sort avoids composite index requirement) ---
@@ -549,7 +583,10 @@ export async function addVoiceSessionNote(
       transcriptSummary: note.transcriptSummary.trim().slice(0, 4000),
       createdAt: serverTimestamp(),
     });
+    void syncMongoVoiceSession(id, note).catch(() => {});
   } catch (error) {
+    const synced = await syncMongoVoiceSession(id, note).catch(() => false);
+    if (synced) return;
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -561,7 +598,10 @@ export async function removeVoiceSessionNote(
   const path = `users/${userId}/voiceSessions/${id}`;
   try {
     await deleteDoc(doc(db, "users", userId, "voiceSessions", id));
+    void deleteMongoVoiceSession(id).catch(() => {});
   } catch (error) {
+    const deleted = await deleteMongoVoiceSession(id).catch(() => false);
+    if (deleted) return;
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

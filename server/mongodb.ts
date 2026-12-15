@@ -9,7 +9,7 @@ export interface MongoStorageStatus {
 }
 
 const DEFAULT_DB_NAME = "moodverse";
-const RETRY_BACKOFF_MS = 60_000;
+const RETRY_BACKOFF_MS = 10_000;
 
 let cachedClient: MongoClient | null = null;
 let cachedDb: Db | null = null;
@@ -50,19 +50,46 @@ function classifyMongoConnectionError(err: unknown): string {
 async function ensureIndexes(db: Db): Promise<void> {
   if (indexesInitialized) return;
   indexesInitialized = true;
-  await Promise.all([
-    db.collection("ocularScans").createIndex({ userId: 1, timestamp: -1 }),
-    db.collection("ocularCalibrations").createIndex({ userId: 1, createdAt: -1 }),
-    db.collection("moodEntries").createIndex({ userId: 1, timestamp: -1 }),
-    db
-      .collection("dailyUpdates")
-      .createIndex({ userId: 1, dateKey: 1 }, { unique: true }),
-    db.collection("journalEntries").createIndex({ userId: 1, createdAt: -1 }),
-    db.collection("cbtReframes").createIndex({ userId: 1, createdAt: -1 }),
-    db
-      .collection("rewardEvents")
-      .createIndex({ userId: 1, id: 1 }, { unique: true }),
-  ]);
+  try {
+    await Promise.all([
+      db.collection("ocularScans").createIndex({ userId: 1, timestamp: -1 }),
+      db.collection("ocularCalibrations").createIndex({ userId: 1, createdAt: -1 }),
+      db.collection("moodEntries").createIndex({ userId: 1, timestamp: -1 }),
+      db
+        .collection("dailyUpdates")
+        .createIndex({ userId: 1, dateKey: 1 }, { unique: true }),
+      db.collection("journalEntries").createIndex({ userId: 1, createdAt: -1 }),
+      db.collection("cbtReframes").createIndex({ userId: 1, createdAt: -1 }),
+      db.collection("voiceSessions").createIndex({ userId: 1, createdAt: -1 }),
+      db
+        .collection("userProfiles")
+        .createIndex({ userId: 1 }, { unique: true }),
+      db
+        .collection("rewardEvents")
+        .createIndex({ userId: 1, id: 1 }, { unique: true }),
+    ]);
+  } catch (err) {
+    indexesInitialized = false;
+    console.warn(
+      "[MongoDB] Non-fatal index warning:",
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+}
+
+function invalidateCachedClient(target?: MongoClient | null) {
+  if (!target || cachedClient === target) {
+    cachedClient = null;
+    cachedDb = null;
+    indexesInitialized = false;
+  }
+}
+
+function isTransientMongoError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  return /MongoNetworkError|MongoServerSelectionError|topology.*closed|ECONNRESET|ETIMEDOUT|PoolCleared|socket.*closed/i.test(
+    msg
+  );
 }
 
 /**
@@ -93,6 +120,9 @@ export async function getMongoDb(): Promise<Db | null> {
         maxPoolSize: 10,
         serverSelectionTimeoutMS: 5000,
         connectTimeoutMS: 5000,
+        socketTimeoutMS: 20_000,
+        retryWrites: true,
+        retryReads: true,
         autoSelectFamily: false,
         serverApi: {
           version: ServerApiVersion.v1,
@@ -100,10 +130,15 @@ export async function getMongoDb(): Promise<Db | null> {
           deprecationErrors: true,
         },
       });
-      await client.connect();
-      const db = client.db(dbName);
+      const currentClient = client;
+      currentClient.on("close", () => invalidateCachedClient(currentClient));
+      currentClient.on("topologyClosed", () =>
+        invalidateCachedClient(currentClient)
+      );
+      await currentClient.connect();
+      const db = currentClient.db(dbName);
       await ensureIndexes(db);
-      cachedClient = client;
+      cachedClient = currentClient;
       cachedDb = db;
       nextRetryAfterMs = 0;
       lastFailureHint = undefined;
@@ -229,6 +264,17 @@ export interface MongoStoreAdapter {
     userId: string,
     event: Record<string, unknown>
   ) => Promise<{ created: boolean; event: Record<string, unknown> }>;
+  listVoiceSessions?: (userId: string) => Promise<Record<string, unknown>[]>;
+  saveVoiceSession?: (
+    userId: string,
+    note: Record<string, unknown>
+  ) => Promise<Record<string, unknown>>;
+  deleteVoiceSession?: (userId: string, id: string) => Promise<boolean>;
+  getUserProfile?: (userId: string) => Promise<Record<string, unknown> | null>;
+  upsertUserProfile?: (
+    userId: string,
+    prefs: Record<string, unknown>
+  ) => Promise<Record<string, unknown>>;
 }
 
 async function requireDb(): Promise<Db> {
@@ -239,106 +285,130 @@ async function requireDb(): Promise<Db> {
   return db;
 }
 
+async function withDbRetry<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+  const db = await requireDb();
+  try {
+    return await fn(db);
+  } catch (err) {
+    if (!isTransientMongoError(err)) {
+      throw err;
+    }
+    invalidateCachedClient();
+    nextRetryAfterMs = 0;
+    const freshDb = await requireDb();
+    return fn(freshDb);
+  }
+}
+
 export function createMongoStoreAdapter(): MongoStoreAdapter {
   return {
     isConfigured: isMongoConfigured,
     getStatus: getMongoStatus,
 
     async listOcularScans(userId: string, limitCount = 50) {
-      const db = await requireDb();
-      return db
-        .collection("ocularScans")
-        .find({ userId }, { projection: { _id: 0 } })
-        .sort({ timestamp: -1 })
-        .limit(Math.max(1, Math.min(100, limitCount)))
-        .toArray();
+      return withDbRetry((db) =>
+        db
+          .collection("ocularScans")
+          .find({ userId }, { projection: { _id: 0 } })
+          .sort({ timestamp: -1 })
+          .limit(Math.max(1, Math.min(100, limitCount)))
+          .toArray()
+      );
     },
 
     async saveOcularScan(userId: string, scan: Record<string, unknown>) {
-      const db = await requireDb();
-      const doc = {
-        ...scan,
-        id: String(scan.id || `scan-${Date.now()}`),
-        userId,
-        timestamp: Number(scan.timestamp || Date.now()),
-        storedAt: Date.now(),
-      };
-      await db.collection("ocularScans").insertOne(doc);
-      const { _id: _omit, ...clean } = doc as Record<string, unknown>;
-      return clean;
+      return withDbRetry(async (db) => {
+        const doc = {
+          ...scan,
+          id: String(scan.id || `scan-${Date.now()}`),
+          userId,
+          timestamp: Number(scan.timestamp || Date.now()),
+          storedAt: Date.now(),
+        };
+        await db.collection("ocularScans").insertOne(doc);
+        const { _id: _omit, ...clean } = doc as Record<string, unknown>;
+        return clean;
+      });
     },
 
     async listOcularCalibrations(userId: string) {
-      const db = await requireDb();
-      return db
-        .collection("ocularCalibrations")
-        .find({ userId }, { projection: { _id: 0 } })
-        .sort({ createdAt: -1 })
-        .limit(80)
-        .toArray();
+      return withDbRetry((db) =>
+        db
+          .collection("ocularCalibrations")
+          .find({ userId }, { projection: { _id: 0 } })
+          .sort({ createdAt: -1 })
+          .limit(80)
+          .toArray()
+      );
     },
 
     async saveOcularCalibration(userId: string, sample: Record<string, unknown>) {
-      const db = await requireDb();
-      const doc = {
-        ...sample,
-        id: String(sample.id || `cal-${Date.now()}`),
-        userId,
-        source: "Personal-User-Calibration",
-        userConfirmed: true,
-        createdAt: Date.now(),
-      };
-      await db.collection("ocularCalibrations").insertOne(doc);
-      const { _id: _omit, ...clean } = doc as Record<string, unknown>;
-      return clean;
+      return withDbRetry(async (db) => {
+        const doc = {
+          ...sample,
+          id: String(sample.id || `cal-${Date.now()}`),
+          userId,
+          source: "Personal-User-Calibration",
+          userConfirmed: true,
+          createdAt: Date.now(),
+        };
+        await db.collection("ocularCalibrations").insertOne(doc);
+        const { _id: _omit, ...clean } = doc as Record<string, unknown>;
+        return clean;
+      });
     },
 
     async clearOcularCalibrations(userId: string) {
-      const db = await requireDb();
-      const res = await db.collection("ocularCalibrations").deleteMany({ userId });
-      return res.deletedCount;
+      return withDbRetry(async (db) => {
+        const res = await db.collection("ocularCalibrations").deleteMany({ userId });
+        return res.deletedCount;
+      });
     },
 
     async listMoodEntries(userId: string) {
-      const db = await requireDb();
-      return db
-        .collection("moodEntries")
-        .find({ userId }, { projection: { _id: 0 } })
-        .sort({ timestamp: -1 })
-        .limit(100)
-        .toArray();
+      return withDbRetry((db) =>
+        db
+          .collection("moodEntries")
+          .find({ userId }, { projection: { _id: 0 } })
+          .sort({ timestamp: -1 })
+          .limit(100)
+          .toArray()
+      );
     },
 
     async saveMoodEntry(userId: string, entry: Record<string, unknown>) {
-      const db = await requireDb();
-      const doc = {
-        ...entry,
-        id: String(entry.id || `mood-${Date.now()}`),
-        userId,
-        timestamp: Number(entry.timestamp || Date.now()),
-      };
-      await db.collection("moodEntries").updateOne(
-        { userId, id: doc.id },
-        { $set: doc },
-        { upsert: true }
-      );
-      return doc;
+      return withDbRetry(async (db) => {
+        const doc = {
+          ...entry,
+          id: String(entry.id || `mood-${Date.now()}`),
+          userId,
+          timestamp: Number(entry.timestamp || Date.now()),
+        };
+        await db.collection("moodEntries").updateOne(
+          { userId, id: doc.id },
+          { $set: doc },
+          { upsert: true }
+        );
+        return doc;
+      });
     },
 
     async deleteMoodEntry(userId: string, id: string) {
-      const db = await requireDb();
-      const res = await db.collection("moodEntries").deleteOne({ userId, id });
-      return res.deletedCount > 0;
+      return withDbRetry(async (db) => {
+        const res = await db.collection("moodEntries").deleteOne({ userId, id });
+        return res.deletedCount > 0;
+      });
     },
 
     async listDailyUpdates(userId: string) {
-      const db = await requireDb();
-      return db
-        .collection("dailyUpdates")
-        .find({ userId }, { projection: { _id: 0 } })
-        .sort({ dateKey: -1 })
-        .limit(100)
-        .toArray();
+      return withDbRetry((db) =>
+        db
+          .collection("dailyUpdates")
+          .find({ userId }, { projection: { _id: 0 } })
+          .sort({ dateKey: -1 })
+          .limit(100)
+          .toArray()
+      );
     },
 
     async upsertDailyUpdate(
@@ -346,113 +416,184 @@ export function createMongoStoreAdapter(): MongoStoreAdapter {
       dateKey: string,
       update: Record<string, unknown>
     ) {
-      const db = await requireDb();
-      const doc = {
-        ...update,
-        userId,
-        dateKey,
-        updatedAt: Date.now(),
-      };
-      await db.collection("dailyUpdates").updateOne(
-        { userId, dateKey },
-        { $set: doc },
-        { upsert: true }
-      );
-      return doc;
+      return withDbRetry(async (db) => {
+        const doc = {
+          ...update,
+          userId,
+          dateKey,
+          updatedAt: Date.now(),
+        };
+        await db.collection("dailyUpdates").updateOne(
+          { userId, dateKey },
+          { $set: doc },
+          { upsert: true }
+        );
+        return doc;
+      });
     },
 
     async listJournalEntries(userId: string) {
-      const db = await requireDb();
-      return db
-        .collection("journalEntries")
-        .find({ userId }, { projection: { _id: 0 } })
-        .sort({ createdAt: -1 })
-        .limit(100)
-        .toArray();
+      return withDbRetry((db) =>
+        db
+          .collection("journalEntries")
+          .find({ userId }, { projection: { _id: 0 } })
+          .sort({ createdAt: -1 })
+          .limit(100)
+          .toArray()
+      );
     },
 
     async saveJournalEntry(userId: string, entry: Record<string, unknown>) {
-      const db = await requireDb();
-      const doc = {
-        ...entry,
-        id: String(entry.id || `journal-${Date.now()}`),
-        userId,
-        createdAt: Number(entry.createdAt || Date.now()),
-      };
-      await db.collection("journalEntries").updateOne(
-        { userId, id: doc.id },
-        { $set: doc },
-        { upsert: true }
-      );
-      return doc;
+      return withDbRetry(async (db) => {
+        const doc = {
+          ...entry,
+          id: String(entry.id || `journal-${Date.now()}`),
+          userId,
+          createdAt: Number(entry.createdAt || Date.now()),
+        };
+        await db.collection("journalEntries").updateOne(
+          { userId, id: doc.id },
+          { $set: doc },
+          { upsert: true }
+        );
+        return doc;
+      });
     },
 
     async deleteJournalEntry(userId: string, id: string) {
-      const db = await requireDb();
-      const res = await db.collection("journalEntries").deleteOne({ userId, id });
-      return res.deletedCount > 0;
+      return withDbRetry(async (db) => {
+        const res = await db.collection("journalEntries").deleteOne({ userId, id });
+        return res.deletedCount > 0;
+      });
     },
 
     async listCbtReframes(userId: string) {
-      const db = await requireDb();
-      return db
-        .collection("cbtReframes")
-        .find({ userId }, { projection: { _id: 0 } })
-        .sort({ createdAt: -1 })
-        .limit(100)
-        .toArray();
+      return withDbRetry((db) =>
+        db
+          .collection("cbtReframes")
+          .find({ userId }, { projection: { _id: 0 } })
+          .sort({ createdAt: -1 })
+          .limit(100)
+          .toArray()
+      );
     },
 
     async saveCbtReframe(userId: string, item: Record<string, unknown>) {
-      const db = await requireDb();
-      const doc = {
-        ...item,
-        id: String(item.id || `cbt-${Date.now()}`),
-        userId,
-        createdAt: Number(item.createdAt || Date.now()),
-      };
-      await db.collection("cbtReframes").updateOne(
-        { userId, id: doc.id },
-        { $set: doc },
-        { upsert: true }
-      );
-      return doc;
+      return withDbRetry(async (db) => {
+        const doc = {
+          ...item,
+          id: String(item.id || `cbt-${Date.now()}`),
+          userId,
+          createdAt: Number(item.createdAt || Date.now()),
+        };
+        await db.collection("cbtReframes").updateOne(
+          { userId, id: doc.id },
+          { $set: doc },
+          { upsert: true }
+        );
+        return doc;
+      });
     },
 
     async deleteCbtReframe(userId: string, id: string) {
-      const db = await requireDb();
-      const res = await db.collection("cbtReframes").deleteOne({ userId, id });
-      return res.deletedCount > 0;
+      return withDbRetry(async (db) => {
+        const res = await db.collection("cbtReframes").deleteOne({ userId, id });
+        return res.deletedCount > 0;
+      });
     },
 
     async listRewardEvents(userId: string) {
-      const db = await requireDb();
-      return db
-        .collection("rewardEvents")
-        .find({ userId }, { projection: { _id: 0 } })
-        .sort({ createdAt: -1 })
-        .limit(250)
-        .toArray();
+      return withDbRetry((db) =>
+        db
+          .collection("rewardEvents")
+          .find({ userId }, { projection: { _id: 0 } })
+          .sort({ createdAt: -1 })
+          .limit(250)
+          .toArray()
+      );
     },
 
     async saveRewardEvent(userId: string, event: Record<string, unknown>) {
-      const db = await requireDb();
-      const id = String(event.id || `reward-${Date.now()}`);
-      const doc = {
-        ...event,
-        id,
-        userId,
-        createdAt: Number(event.createdAt || Date.now()),
-      };
-      const existing = await db
-        .collection("rewardEvents")
-        .findOne({ userId, id }, { projection: { _id: 0 } });
-      if (existing) {
-        return { created: false, event: existing };
-      }
-      await db.collection("rewardEvents").insertOne(doc);
-      const { _id: _omit, ...clean } = doc as Record<string, unknown>;
-      return { created: true, event: clean };
+      return withDbRetry(async (db) => {
+        const id = String(event.id || `reward-${Date.now()}`);
+        const doc = {
+          ...event,
+          id,
+          userId,
+          createdAt: Number(event.createdAt || Date.now()),
+        };
+        const existing = await db
+          .collection("rewardEvents")
+          .findOne({ userId, id }, { projection: { _id: 0 } });
+        if (existing) {
+          return { created: false, event: existing };
+        }
+        await db.collection("rewardEvents").insertOne(doc);
+        const { _id: _omit, ...clean } = doc as Record<string, unknown>;
+        return { created: true, event: clean };
+      });
+    },
+
+    async listVoiceSessions(userId: string) {
+      return withDbRetry((db) =>
+        db
+          .collection("voiceSessions")
+          .find({ userId }, { projection: { _id: 0 } })
+          .sort({ createdAt: -1 })
+          .limit(80)
+          .toArray()
+      );
+    },
+
+    async saveVoiceSession(userId: string, note: Record<string, unknown>) {
+      return withDbRetry(async (db) => {
+        const doc = {
+          ...note,
+          id: String(note.id || `voice-${Date.now()}`),
+          userId,
+          createdAt: Number(note.createdAt || Date.now()),
+        };
+        await db.collection("voiceSessions").updateOne(
+          { userId, id: doc.id },
+          { $set: doc },
+          { upsert: true }
+        );
+        return doc;
+      });
+    },
+
+    async deleteVoiceSession(userId: string, id: string) {
+      return withDbRetry(async (db) => {
+        const res = await db.collection("voiceSessions").deleteOne({ userId, id });
+        return res.deletedCount > 0;
+      });
+    },
+
+    async getUserProfile(userId: string) {
+      return withDbRetry((db) =>
+        db
+          .collection("userProfiles")
+          .findOne({ userId }, { projection: { _id: 0 } })
+      );
+    },
+
+    async upsertUserProfile(userId: string, prefs: Record<string, unknown>) {
+      return withDbRetry(async (db) => {
+        const doc = {
+          ...prefs,
+          userId,
+          updatedAt: Date.now(),
+        };
+        await db.collection("userProfiles").updateOne(
+          { userId },
+          { $set: doc, $setOnInsert: { createdAt: Date.now() } },
+          { upsert: true }
+        );
+        const updated = await db
+          .collection("userProfiles")
+          .findOne({ userId }, { projection: { _id: 0 } });
+        return updated ?? doc;
+      });
     },
   };
 }

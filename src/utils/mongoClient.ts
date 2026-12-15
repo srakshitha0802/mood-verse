@@ -10,6 +10,8 @@ import type {
   OcularDatasetSample,
   RewardEvent,
   RewardEventType,
+  UserProfile,
+  VoiceSessionNote,
 } from "../types";
 import { authorizedFetch } from "./authFetch";
 
@@ -21,15 +23,19 @@ interface MongoStatusResponse {
 }
 
 let cachedStatus: MongoStatusResponse | null = null;
+let cachedStatusAt = 0;
 let statusInFlight: Promise<MongoStatusResponse> | null = null;
 
 /**
  * Checks whether the backend MongoDB cluster is configured and reachable.
- * Caches the check per session so unconfigured environments gracefully no-op
- * without spamming network errors.
+ * Caches healthy checks briefly while retrying disconnected states after 15s
+ * so transient network drops recover automatically.
  */
 export async function getMongoDbStatus(forceRefresh = false): Promise<MongoStatusResponse> {
-  if (!forceRefresh && cachedStatus) return cachedStatus;
+  const ttlMs = cachedStatus?.connected ? 120_000 : 15_000;
+  if (!forceRefresh && cachedStatus && Date.now() - cachedStatusAt < ttlMs) {
+    return cachedStatus;
+  }
   if (!forceRefresh && statusInFlight) return statusInFlight;
 
   statusInFlight = (async () => {
@@ -43,6 +49,7 @@ export async function getMongoDbStatus(forceRefresh = false): Promise<MongoStatu
           dbName: "moodverse",
         };
         cachedStatus = fallback;
+        cachedStatusAt = Date.now();
         return fallback;
       }
       const data = (await res.json()) as Partial<MongoStatusResponse>;
@@ -53,6 +60,7 @@ export async function getMongoDbStatus(forceRefresh = false): Promise<MongoStatu
         dbName: typeof data.dbName === "string" ? data.dbName : "moodverse",
       };
       cachedStatus = parsed;
+      cachedStatusAt = Date.now();
       return parsed;
     } catch {
       const fallback: MongoStatusResponse = {
@@ -62,6 +70,7 @@ export async function getMongoDbStatus(forceRefresh = false): Promise<MongoStatu
         dbName: "moodverse",
       };
       cachedStatus = fallback;
+      cachedStatusAt = Date.now();
       return fallback;
     } finally {
       statusInFlight = null;
@@ -382,5 +391,92 @@ export async function syncMongoRewardEvent(event: {
     return { ok: true, created: data.created !== false };
   } catch {
     return { ok: false, created: false };
+  }
+}
+
+export async function fetchMongoVoiceSessions(): Promise<VoiceSessionNote[]> {
+  if (!(await isMongoReady())) return [];
+  try {
+    const res = await authorizedFetch("/api/db/voice-sessions", { method: "GET" });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: VoiceSessionNote[] };
+    return Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function syncMongoVoiceSession(
+  id: string,
+  note: Omit<VoiceSessionNote, "id" | "createdAt">
+): Promise<boolean> {
+  if (!(await isMongoReady())) return false;
+  try {
+    const res = await authorizedFetch("/api/db/voice-sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id,
+        modality: note.modality,
+        voiceName: note.voiceName.slice(0, 48),
+        durationSec: Math.max(0, Math.min(7200, Math.round(note.durationSec))),
+        transcriptSummary: note.transcriptSummary.trim().slice(0, 4000),
+        createdAt: Date.now(),
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteMongoVoiceSession(id: string): Promise<boolean> {
+  if (!(await isMongoReady())) return false;
+  try {
+    const res = await authorizedFetch(`/api/db/voice-sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchMongoUserProfile(): Promise<Partial<UserProfile> | null> {
+  if (!(await isMongoReady())) return null;
+  try {
+    const res = await authorizedFetch("/api/db/profile", { method: "GET" });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { profile?: Partial<UserProfile> | null };
+    return data.profile ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncMongoUserProfile(
+  prefs: Partial<
+    Pick<
+      UserProfile,
+      | "displayName"
+      | "email"
+      | "wellnessGoal"
+      | "preferredModality"
+      | "reminderEnabled"
+      | "reminderTime"
+      | "reminderFrequency"
+    >
+  >
+): Promise<boolean> {
+  if (!(await isMongoReady())) return false;
+  try {
+    const res = await authorizedFetch("/api/db/profile", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(prefs),
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }

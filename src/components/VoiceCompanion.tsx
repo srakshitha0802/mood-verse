@@ -295,6 +295,35 @@ function getTimeOfDayLabel(): string {
   return "late night";
 }
 
+function downsampleTo16kHz(input: Float32Array, inputSampleRate: number): Float32Array {
+  if (!Number.isFinite(inputSampleRate) || inputSampleRate <= 16000) {
+    return input;
+  }
+  const ratio = inputSampleRate / 16000;
+  const targetLen = Math.max(1, Math.round(input.length / ratio));
+  const out = new Float32Array(targetLen);
+  for (let i = 0; i < targetLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = input[Math.min(idx, input.length - 1)] ?? 0;
+    const b = input[Math.min(idx + 1, input.length - 1)] ?? a;
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+function createSafeAudioContext(
+  AudioCtx: typeof AudioContext,
+  preferredSampleRate: number
+): AudioContext {
+  try {
+    return new AudioCtx({ sampleRate: preferredSampleRate });
+  } catch {
+    return new AudioCtx();
+  }
+}
+
 function float32ToPcm16Base64(input: Float32Array): string {
   const pcm16 = new Int16Array(input.length);
   for (let i = 0; i < input.length; i++) {
@@ -379,6 +408,7 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
   const nextPlayTimeRef = useRef(0);
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const speakingTimerRef = useRef<number | null>(null);
+  const connectTimerRef = useRef<number | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -477,6 +507,11 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
 
   const cleanupSession = useCallback(() => {
     stopAllPlayback();
+
+    if (connectTimerRef.current) {
+      window.clearTimeout(connectTimerRef.current);
+      connectTimerRef.current = null;
+    }
 
     if (speakingTimerRef.current) {
       window.clearTimeout(speakingTimerRef.current);
@@ -629,23 +664,64 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
     setConnState("connecting");
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error(
+          typeof window !== "undefined" && !window.isSecureContext
+            ? "Voice calls require a secure HTTPS connection (or localhost)."
+            : "Microphone access is not supported in this browser."
+        );
+      }
+
+      const micAttemptConstraints: MediaStreamConstraints[] = [
+        {
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
         },
-      });
+        { audio: { echoCancellation: true } },
+        { audio: true },
+      ];
+
+      let stream: MediaStream | null = null;
+      let micErr: unknown = null;
+      for (const constraints of micAttemptConstraints) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          micErr = err;
+          const name = err instanceof DOMException ? err.name : "";
+          if (name === "NotAllowedError" || name === "SecurityError") break;
+        }
+      }
+      if (!stream) {
+        throw micErr instanceof Error ? micErr : new Error("Could not access microphone.");
+      }
+
       streamRef.current = stream;
+      const micTrack = stream.getAudioTracks()[0];
+      if (micTrack) {
+        micTrack.onended = () => {
+          setErrorMsg("Microphone disconnected. Check your audio input and try calling again.");
+          setConnState("error");
+          cleanupSession();
+        };
+      }
 
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
 
-      const inputCtx = new AudioCtx({ sampleRate: 16000 });
-      const outputCtx = new AudioCtx({ sampleRate: 24000 });
+      const inputCtx = createSafeAudioContext(AudioCtx, 16000);
+      const outputCtx = createSafeAudioContext(AudioCtx, 24000);
+      await Promise.all([
+        inputCtx.resume().catch(() => {}),
+        outputCtx.resume().catch(() => {}),
+      ]);
       inputCtxRef.current = inputCtx;
       outputCtxRef.current = outputCtx;
       nextPlayTimeRef.current = outputCtx.currentTime;
@@ -679,6 +755,14 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
       const ws = new WebSocket(`${proto}//${window.location.host}/api/live-voice?${params.toString()}`);
       wsRef.current = ws;
 
+      connectTimerRef.current = window.setTimeout(() => {
+        if (wsRef.current === ws && ws.readyState !== WebSocket.OPEN) {
+          setErrorMsg("Voice server connection timed out. Please try calling again.");
+          setConnState("error");
+          cleanupSession();
+        }
+      }, 15_000);
+
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data as string) as {
@@ -689,6 +773,10 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
           };
 
           if (msg.type === "ready") {
+            if (connectTimerRef.current) {
+              window.clearTimeout(connectTimerRef.current);
+              connectTimerRef.current = null;
+            }
             setConnState("connected");
 
             if (inputCtxRef.current && streamRef.current) {
@@ -711,7 +799,9 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
                 const rms = Math.sqrt(sumSq / channel.length);
                 setMicLevel(Math.min(1, rms * 6.5));
 
-                const base64 = float32ToPcm16Base64(channel);
+                const activeSampleRate = inputCtxRef.current?.sampleRate ?? 16000;
+                const pcm16k = downsampleTo16kHz(channel, activeSampleRate);
+                const base64 = float32ToPcm16Base64(pcm16k);
                 wsRef.current.send(JSON.stringify({ audio: base64 }));
               };
 
@@ -757,12 +847,17 @@ export const VoiceCompanion: React.FC<VoiceCompanionProps> = ({
     } catch (err: unknown) {
       cleanupSession();
       setConnState("error");
+      const errName = err instanceof DOMException ? err.name : "";
       const msg =
-        err instanceof DOMException && err.name === "NotAllowedError"
+        errName === "NotAllowedError" || errName === "SecurityError"
           ? "Microphone permission was declined. Please allow microphone access to speak aloud."
-          : err instanceof Error
-            ? err.message
-            : "Could not start the voice call.";
+          : errName === "NotFoundError" || errName === "DevicesNotFoundError"
+            ? "No microphone device was detected. Connect a microphone or type in the whisper box below."
+            : errName === "NotReadableError" || errName === "TrackStartError"
+              ? "Your microphone is busy in another app or tab. Close the other app and try again."
+              : err instanceof Error
+                ? err.message
+                : "Could not start the voice call.";
       setErrorMsg(msg);
     }
   };

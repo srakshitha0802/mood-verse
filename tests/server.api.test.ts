@@ -606,4 +606,87 @@ describe("Moodverse Backend Security, RBAC, CORS, Rate Limiting & SEO", () => {
     expect(liveVoiceMessageSchema.safeParse({ type: "updateContext", pace: "gentle" }).success).toBe(true);
     expect(liveVoiceMessageSchema.safeParse({ type: "invalidAction" }).success).toBe(false);
   });
+
+  it("reports non-sensitive health checks and persists voice-sessions & profile per user in MongoDB", async () => {
+    const voiceStore = new Map<string, Array<Record<string, unknown>>>();
+    const profileStore = new Map<string, Record<string, unknown>>();
+    const mockMongo: MongoStoreAdapter = {
+      isConfigured: () => true,
+      getStatus: async () => ({
+        configured: true,
+        connected: true,
+        storage: "mongodb",
+        dbName: "moodverse",
+      }),
+      listOcularScans: async () => [],
+      saveOcularScan: async (_u, rec) => rec,
+      listOcularCalibrations: async () => [],
+      saveOcularCalibration: async (_u, rec) => rec,
+      clearOcularCalibrations: async () => 0,
+      listMoodEntries: async () => [],
+      saveMoodEntry: async (_u, rec) => rec,
+      deleteMoodEntry: async () => false,
+      listDailyUpdates: async () => [],
+      upsertDailyUpdate: async (_u, _d, rec) => rec,
+      listJournalEntries: async () => [],
+      saveJournalEntry: async (_u, rec) => rec,
+      deleteJournalEntry: async () => false,
+      listCbtReframes: async () => [],
+      saveCbtReframe: async (_u, rec) => rec,
+      deleteCbtReframe: async () => false,
+      listRewardEvents: async () => [],
+      saveRewardEvent: async (_u, rec) => ({ created: true, event: rec }),
+      listVoiceSessions: async (uid) => voiceStore.get(uid) ?? [],
+      saveVoiceSession: async (uid, note) => {
+        const list = voiceStore.get(uid) ?? [];
+        const doc = { ...note, userId: uid };
+        voiceStore.set(uid, [doc, ...list]);
+        return doc;
+      },
+      deleteVoiceSession: async (uid, id) => {
+        const list = voiceStore.get(uid) ?? [];
+        const next = list.filter((i) => i.id !== id);
+        voiceStore.set(uid, next);
+        return next.length !== list.length;
+      },
+      getUserProfile: async (uid) => profileStore.get(uid) ?? null,
+      upsertUserProfile: async (uid, prefs) => {
+        const merged = { ...(profileStore.get(uid) ?? {}), ...prefs, userId: uid };
+        profileStore.set(uid, merged);
+        return merged;
+      },
+    };
+
+    const { app } = createTestHarness({ mongoStore: mockMongo });
+    const healthRes = await request(app).get("/api/health");
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.body.checks.mongoConfigured).toBe(true);
+    expect(typeof healthRes.body.checks.geminiConfigured).toBe("boolean");
+
+    const voiceCreate = await request(app)
+      .post("/api/db/voice-sessions")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({
+        id: "voice-test-1",
+        modality: "empathetic",
+        voiceName: "Gacrux",
+        durationSec: 45,
+        transcriptSummary: "You: Feeling calmer now.",
+      });
+    expect(voiceCreate.status).toBe(201);
+    expect(voiceCreate.body.item.userId).toBe(MEMBER_USER.uid);
+
+    const adminVoiceList = await request(app)
+      .get("/api/db/voice-sessions")
+      .set("Authorization", "Bearer valid-admin-token");
+    expect(adminVoiceList.status).toBe(200);
+    expect(adminVoiceList.body.items).toHaveLength(0);
+
+    const profilePut = await request(app)
+      .put("/api/db/profile")
+      .set("Authorization", "Bearer valid-member-token")
+      .send({ wellnessGoal: "Daily breathwork", reminderEnabled: true, reminderTime: "09:30" });
+    expect(profilePut.status).toBe(200);
+    expect(profilePut.body.profile.wellnessGoal).toBe("Daily breathwork");
+  });
 });

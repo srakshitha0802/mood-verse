@@ -478,10 +478,30 @@ async function withFilteredMediaPipeInfo<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, msg: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(msg)), ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function createFaceLandmarker(
   runningMode: "VIDEO" | "IMAGE"
 ): Promise<FaceLandmarker> {
-  const vision = await FilesetResolver.forVisionTasks("/mediapipe/wasm");
+  const vision = await withTimeout(
+    FilesetResolver.forVisionTasks("/mediapipe/wasm"),
+    15_000,
+    "MediaPipe WASM initialization timed out."
+  );
   const attempts: Array<{ url: string; delegate: "GPU" | "CPU" }> = [
     { url: LOCAL_FACE_LANDMARKER_MODEL_URL, delegate: "GPU" },
     { url: LOCAL_FACE_LANDMARKER_MODEL_URL, delegate: "CPU" },
@@ -493,18 +513,22 @@ async function createFaceLandmarker(
   return withFilteredMediaPipeInfo(async () => {
     for (const attempt of attempts) {
       try {
-        return await FaceLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: attempt.url,
-            delegate: attempt.delegate,
-          },
-          outputFaceBlendshapes: true,
-          runningMode,
-          numFaces: 3,
-          minFaceDetectionConfidence: 0.35,
-          minFacePresenceConfidence: 0.35,
-          minTrackingConfidence: 0.35,
-        });
+        return await withTimeout(
+          FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: attempt.url,
+              delegate: attempt.delegate,
+            },
+            outputFaceBlendshapes: true,
+            runningMode,
+            numFaces: 3,
+            minFaceDetectionConfidence: 0.35,
+            minFacePresenceConfidence: 0.35,
+            minTrackingConfidence: 0.35,
+          }),
+          15_000,
+          "FaceLandmarker model load timed out."
+        );
       } catch (err) {
         lastError = err;
       }

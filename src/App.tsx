@@ -86,12 +86,17 @@ import {
   updateUserProfilePrefs,
 } from "./utils/firestoreService";
 import {
+  deleteMongoVoiceSession,
   fetchMongoCbtReframes,
   fetchMongoDailyUpdates,
   fetchMongoJournalEntries,
   fetchMongoMoodEntries,
   fetchMongoRewardEvents,
+  fetchMongoUserProfile,
+  fetchMongoVoiceSessions,
   getMongoDbStatus,
+  syncMongoUserProfile,
+  syncMongoVoiceSession,
 } from "./utils/mongoClient";
 import {
   clearAllLocalAssessmentData,
@@ -577,16 +582,56 @@ export default function App() {
     const localVoice = readLocalJson<VoiceSessionNote[]>(`mv_local_${targetUid}_voice`, []);
     const localRewards = readLocalJson<RewardEvent[]>(`mv_local_${targetUid}_rewards`, []);
 
-    const [mDaily, mMoods, mJournals, mCbt, mRewards, mStatus] = await Promise.all([
+    const [mDaily, mMoods, mJournals, mCbt, mRewards, mVoice, mProfile, mStatus] = await Promise.all([
       fetchMongoDailyUpdates().catch(() => null),
       fetchMongoMoodEntries().catch(() => null),
       fetchMongoJournalEntries().catch(() => null),
       fetchMongoCbtReframes().catch(() => null),
       fetchMongoRewardEvents().catch(() => null),
+      fetchMongoVoiceSessions().catch(() => null),
+      fetchMongoUserProfile().catch(() => null),
       getMongoDbStatus().catch(() => null),
     ]);
 
     if (currentUserRef.current?.uid !== targetUid) return;
+
+    if (mProfile) {
+      setProfile((prev) => {
+        if (!prev) return prev;
+        const merged: UserProfile = {
+          ...prev,
+          ...(typeof mProfile.wellnessGoal === "string" && mProfile.wellnessGoal
+            ? { wellnessGoal: mProfile.wellnessGoal }
+            : {}),
+          ...(mProfile.preferredModality
+            ? { preferredModality: mProfile.preferredModality }
+            : {}),
+          ...(mProfile.reminderEnabled !== undefined
+            ? { reminderEnabled: Boolean(mProfile.reminderEnabled) }
+            : {}),
+          ...(typeof mProfile.reminderTime === "string"
+            ? { reminderTime: mProfile.reminderTime }
+            : {}),
+          ...(mProfile.reminderFrequency
+            ? { reminderFrequency: mProfile.reminderFrequency }
+            : {}),
+        };
+        writeLocalJson(`mv_local_${targetUid}_profile`, merged);
+        return merged;
+      });
+      setReminders((prev) => ({
+        ...prev,
+        ...(mProfile.reminderEnabled !== undefined
+          ? { enabled: Boolean(mProfile.reminderEnabled) }
+          : {}),
+        ...(typeof mProfile.reminderTime === "string"
+          ? { time: mProfile.reminderTime }
+          : {}),
+        ...(mProfile.reminderFrequency
+          ? { frequency: mProfile.reminderFrequency }
+          : {}),
+      }));
+    }
 
     const mergeByKey = <T,>(
       primary: T[] | null,
@@ -631,17 +676,25 @@ export default function App() {
       (a, b) => b.createdAt - a.createdAt
     );
 
+    const mergedVoice = mergeByKey(
+      mVoice,
+      localVoice,
+      (v) => v.id,
+      (a, b) => b.createdAt - a.createdAt
+    );
+
     setDailyUpdates(mergedDaily);
     setMoodHistory(mergedMoods);
     setJournalEntries(mergedJournals);
     setCbtReframes(mergedCbt);
-    setVoiceSessions(localVoice);
+    setVoiceSessions(mergedVoice);
     setRewardEvents(mergedRewards);
 
     writeLocalJson(`mv_local_${targetUid}_daily`, mergedDaily);
     writeLocalJson(`mv_local_${targetUid}_moods`, mergedMoods);
     writeLocalJson(`mv_local_${targetUid}_journals`, mergedJournals);
     writeLocalJson(`mv_local_${targetUid}_cbt`, mergedCbt);
+    writeLocalJson(`mv_local_${targetUid}_voice`, mergedVoice);
     writeLocalJson(`mv_local_${targetUid}_rewards`, mergedRewards);
 
     setDailyUpdatesLoaded(true);
@@ -1814,7 +1867,22 @@ export default function App() {
       });
     };
     if (!emailVerified || firestoreFallbackRef.current) {
-      applyLocalVoice();
+      const voiceId = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setVoiceSessions((prev) => {
+        const next: VoiceSessionNote[] = [
+          {
+            ...note,
+            id: voiceId,
+            createdAt: Date.now(),
+          },
+          ...prev,
+        ];
+        writeLocalJson(`mv_local_${uid}_voice`, next);
+        return next;
+      });
+      if (emailVerified) {
+        void syncMongoVoiceSession(voiceId, note).catch(() => {});
+      }
       return;
     }
     try {
@@ -1835,6 +1903,9 @@ export default function App() {
     };
     if (!emailVerified || firestoreFallbackRef.current || id.startsWith("voice-local-")) {
       applyLocalDeleteVoice();
+      if (emailVerified) {
+        void deleteMongoVoiceSession(id).catch(() => {});
+      }
       return;
     }
     try {
@@ -1861,7 +1932,15 @@ export default function App() {
       writeLocalJson(`mv_local_${uid}_profile`, next);
       return next;
     });
-    if (!emailVerified || firestoreFallbackRef.current) {
+    if (!emailVerified) {
+      return;
+    }
+    if (firestoreFallbackRef.current) {
+      void syncMongoUserProfile({
+        reminderEnabled: settings.enabled,
+        reminderTime: settings.time,
+        reminderFrequency: settings.frequency,
+      }).catch(() => {});
       return;
     }
     void updateUserProfilePrefs(uid, { reminders: settings }).catch(() => {

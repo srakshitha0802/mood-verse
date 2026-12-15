@@ -680,11 +680,33 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     };
   }, [activeTab, cameraActive, mirrorCamera]);
 
+  useEffect(() => {
+    if (!cameraActive || !streamRef.current) return;
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    if (!video) return;
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+    }
+    const ensurePlay = () => {
+      void video.play().catch(() => {});
+    };
+    ensurePlay();
+    video.addEventListener("loadedmetadata", ensurePlay);
+    return () => {
+      video.removeEventListener("loadedmetadata", ensurePlay);
+    };
+  }, [cameraActive, activeTab]);
+
   // Start webcam preview with resilient fallback constraints for desktop, mobile, and iframe hosts
   const handleStartCamera = async () => {
     setCameraError(null);
     setScanError(null);
     setCapturedPreview(null);
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError(
         "Live camera access requires a secure browser context (HTTPS) with camera support. You can still upload an eye/face photo, use the Text Scan tab, or try the synthetic feature presets below."
@@ -701,6 +723,7 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
         },
         audio: false,
       },
+      { video: { facingMode: "user" }, audio: false },
       { video: true, audio: false },
     ];
 
@@ -722,13 +745,14 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
 
     if (stream) {
       streamRef.current = stream;
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => {
+          stopCamera();
+          setCameraError("Camera disconnected unexpectedly. Tap Start Live Eye Tracker to reconnect.");
+        };
+      }
       setCameraActive(true);
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          void videoRef.current.play().catch(() => {});
-        }
-      }, 30);
       return;
     }
 
@@ -860,7 +884,22 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream: MediaStream | null = null;
+      let micErr: unknown = null;
+      for (const constraints of [
+        { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } },
+        { audio: true },
+      ]) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          micErr = err;
+          const name = err instanceof DOMException ? err.name : "";
+          if (name === "NotAllowedError" || name === "SecurityError") break;
+        }
+      }
+      if (!stream) throw micErr;
       micStreamRef.current = stream;
 
       const AudioCtxCtor =
@@ -868,6 +907,7 @@ export const MoodScanner: React.FC<MoodScannerProps> = ({
         (window as Window & { webkitAudioContext?: typeof AudioContext })
           .webkitAudioContext;
       const audioCtx = new AudioCtxCtor();
+      await audioCtx.resume().catch(() => {});
       audioCtxRef.current = audioCtx;
 
       const source = audioCtx.createMediaStreamSource(stream);

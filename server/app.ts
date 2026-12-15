@@ -44,6 +44,8 @@ import {
   mongoOcularCalibrationCreateSchema,
   mongoOcularScanCreateSchema,
   mongoRewardEventCreateSchema,
+  mongoUserProfileUpsertSchema,
+  mongoVoiceSessionCreateSchema,
   moodScanSchema,
   safeDateKeySchema,
   safeRecordIdSchema,
@@ -156,25 +158,54 @@ function formatFriendlyAiError(
   return { status: 500, message: fallback };
 }
 
+function withTimeoutPromise<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out (503 UNAVAILABLE).`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function generateContentResilient(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI["models"]["generateContent"]>[0]
 ) {
   try {
-    return await ai.models.generateContent(params);
+    return await withTimeoutPromise(
+      ai.models.generateContent(params),
+      22_000,
+      "Primary Gemini request"
+    );
   } catch (primaryErr: unknown) {
     const msg =
       primaryErr instanceof Error ? primaryErr.message : String(primaryErr || "");
-    const isTransient =
+    const shouldFallback =
       msg.includes("503") ||
       msg.includes("UNAVAILABLE") ||
       msg.includes("high demand") ||
-      msg.includes("429");
-    if (!isTransient) throw primaryErr;
-    return await ai.models.generateContent({
-      ...params,
-      model: "gemini-3.5-flash-lite",
-    });
+      msg.includes("429") ||
+      msg.includes("404") ||
+      msg.includes("NOT_FOUND") ||
+      msg.includes("timed out");
+    if (!shouldFallback) throw primaryErr;
+    return await withTimeoutPromise(
+      ai.models.generateContent({
+        ...params,
+        model: "gemini-3.5-flash-lite",
+      }),
+      22_000,
+      "Fallback Gemini request"
+    );
   }
 }
 
@@ -376,6 +407,12 @@ export function createApp(options: CreateAppOptions = {}) {
       service: "moodverse",
       timestamp: new Date().toISOString(),
       uptimeSec: Math.round(process.uptime()),
+      checks: {
+        mongoConfigured: mongoStore.isConfigured(),
+        geminiConfigured: Boolean(
+          (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim()
+        ),
+      },
     });
   });
 
@@ -1523,6 +1560,104 @@ Rules: 1) Inspect image FACS cues FIRST (Duchenne AU6+AU12=Happy vs masked smile
     }
   );
 
+  // Voice Companion Session Notes
+  app.get(
+    "/api/db/voice-sessions",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const items = mongoStore.listVoiceSessions
+          ? await mongoStore.listVoiceSessions(req.user!.uid)
+          : [];
+        return res.json({ items });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.post(
+    "/api/db/voice-sessions",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const parsed = mongoVoiceSessionCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || "Invalid voice session payload.",
+        });
+      }
+      try {
+        const saved = mongoStore.saveVoiceSession
+          ? await mongoStore.saveVoiceSession(req.user!.uid, parsed.data)
+          : { ...parsed.data, userId: req.user!.uid };
+        return res.status(201).json({ item: saved });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.delete(
+    "/api/db/voice-sessions/:id",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const idCheck = safeRecordIdSchema.safeParse(req.params.id);
+      if (!idCheck.success) {
+        return res.status(400).json({ error: "Invalid voice session ID." });
+      }
+      try {
+        const deleted = mongoStore.deleteVoiceSession
+          ? await mongoStore.deleteVoiceSession(req.user!.uid, idCheck.data)
+          : false;
+        return res.json({ deleted });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  // User Profile & Preferences
+  app.get(
+    "/api/db/profile",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const profile = mongoStore.getUserProfile
+          ? await mongoStore.getUserProfile(req.user!.uid)
+          : null;
+        return res.json({ profile });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  app.put(
+    "/api/db/profile",
+    requireMemberOrAdmin,
+    dbRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const parsed = mongoUserProfileUpsertSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || "Invalid profile preferences payload.",
+        });
+      }
+      try {
+        const profile = mongoStore.upsertUserProfile
+          ? await mongoStore.upsertUserProfile(req.user!.uid, parsed.data)
+          : { ...parsed.data, userId: req.user!.uid };
+        return res.json({ profile });
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
   // Optional SSR HTML renderer when an HTML template is provided (used by prod/tests)
   if (options.ssrHtmlTemplate) {
     const htmlTemplate = options.ssrHtmlTemplate;
@@ -1648,10 +1783,23 @@ export function attachLiveVoiceServer(
       null;
     let isClosing = false;
     let isPaused = false;
+    let keepAliveTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }, 25_000);
 
     const cleanup = () => {
       if (isClosing) return;
       isClosing = true;
+      if (keepAliveTimer) {
+        clearInterval(keepAliveTimer);
+        keepAliveTimer = null;
+      }
       try {
         session?.close();
       } catch {
