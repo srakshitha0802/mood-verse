@@ -21,6 +21,7 @@ import {
   createRateLimiter,
   createSecurityHeadersMiddleware,
   createStrictCorsMiddleware,
+  requestCorrelationMiddleware,
   type CorsConfig,
 } from "./security.ts";
 import { renderSeoHtml } from "./seo.ts";
@@ -240,6 +241,8 @@ export interface CreateAppOptions {
   cors?: CorsConfig;
   isProduction?: boolean;
   strictFrameOptions?: boolean;
+  trustProxyHops?: number;
+  globalRateLimit?: { windowMs: number; maxRequests: number };
   aiRateLimit?: { windowMs: number; maxRequests: number };
   ticketRateLimit?: { windowMs: number; maxRequests: number };
   adminRateLimit?: { windowMs: number; maxRequests: number };
@@ -253,9 +256,18 @@ export function createApp(options: CreateAppOptions = {}) {
   const getGeminiClient = options.geminiClientProvider ?? defaultGeminiClient;
   const wsTicketStore = options.wsTicketStore ?? new WsTicketStore();
   const mongoStore = options.mongoStore ?? createMongoStoreAdapter();
+  let shuttingDown = false;
 
-  app.set("trust proxy", 1);
+  const rawProxyHops =
+    options.trustProxyHops ?? Number(process.env.TRUST_PROXY_HOPS || "1");
+  app.set(
+    "trust proxy",
+    Number.isFinite(rawProxyHops) && rawProxyHops >= 0 ? rawProxyHops : 1
+  );
   app.disable("x-powered-by");
+
+  // 0. Request correlation ID for ALB / Nginx / CloudWatch tracing
+  app.use(requestCorrelationMiddleware);
 
   // 1. Security Headers (CSP, HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy)
   app.use(
@@ -269,7 +281,16 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use(createStrictCorsMiddleware(options.cors));
   app.use(createCsrfProtectionMiddleware(options.cors));
 
-  // 3. Bounded JSON Body Parsing & Prototype/NoSQL Key Guard
+  // 3. Global IP-level baseline API rate limiter (throttles before JSON body parsing)
+  const apiGlobalRateLimit = createRateLimiter({
+    keyPrefix: "api-global",
+    windowMs: options.globalRateLimit?.windowMs ?? 60_000,
+    maxRequests: options.globalRateLimit?.maxRequests ?? 180,
+    keyFn: (req) => `ip:${req.ip || req.socket.remoteAddress || "unknown"}`,
+  });
+  app.use("/api", apiGlobalRateLimit);
+
+  // 4. Bounded JSON Body Parsing & Prototype/NoSQL Key Guard
   app.use(express.json({ limit: "2mb" }));
   app.use(blockUnsafePayloadKeys);
 
@@ -345,6 +366,11 @@ export function createApp(options: CreateAppOptions = {}) {
     windowMs: options.dbRateLimit?.windowMs ?? 60_000,
     maxRequests: options.dbRateLimit?.maxRequests ?? 90,
   });
+  const exportRateLimit = createRateLimiter({
+    keyPrefix: "db-export",
+    windowMs: 5 * 60_000,
+    maxRequests: 6,
+  });
 
   // Dynamic SEO endpoints: robots.txt and sitemap.xml
   app.get("/robots.txt", (req, res) => {
@@ -400,15 +426,53 @@ export function createApp(options: CreateAppOptions = {}) {
     ]);
   });
 
-  // Public health check (AWS App Runner / ECS / ALB ready; no PII or secrets exposed)
+  // Public liveness probe (ALB / App Runner / ECS; returns 503 while draining during shutdown)
   app.get("/api/health", (_req, res) => {
-    res.json({
+    if (shuttingDown) {
+      return res.status(503).json({
+        status: "draining",
+        service: "moodverse",
+        timestamp: new Date().toISOString(),
+      });
+    }
+    return res.json({
       status: "ok",
       service: "moodverse",
       timestamp: new Date().toISOString(),
       uptimeSec: Math.round(process.uptime()),
       checks: {
         mongoConfigured: mongoStore.isConfigured(),
+        geminiConfigured: Boolean(
+          (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim()
+        ),
+      },
+    });
+  });
+
+  // Deep readiness check for load balancers & orchestrators
+  app.get("/api/health/ready", async (_req, res) => {
+    if (shuttingDown) {
+      return res.status(503).json({
+        ready: false,
+        reason: "Server is shutting down.",
+      });
+    }
+    const mongoStatus = await mongoStore.getStatus().catch(() => ({
+      configured: mongoStore.isConfigured(),
+      connected: false,
+      storage: "firestore-fallback" as const,
+      dbName: "moodverse",
+    }));
+    const healthy = !mongoStatus.configured || mongoStatus.connected;
+    return res.status(healthy ? 200 : 503).json({
+      ready: healthy,
+      timestamp: new Date().toISOString(),
+      checks: {
+        mongodb: mongoStatus.connected
+          ? "connected"
+          : mongoStatus.configured
+            ? "disconnected"
+            : "unconfigured-using-fallback",
         geminiConfigured: Boolean(
           (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim()
         ),
@@ -430,15 +494,19 @@ export function createApp(options: CreateAppOptions = {}) {
           schemaValidation: "zod-strict",
           rbac: "firebase-rs256-bearer",
           wsAuth: "single-use-hmac-ticket",
-          rateLimiting: "sliding-window",
+          wsConnectionCap: "per-user-bounded",
+          rateLimiting: "global-and-tiered-sliding-window",
+          deepPayloadGuard: "body-and-query-depth-bounded",
           cors: "strict-allowlist",
           csrf: "origin-sec-fetch-xrw",
+          backupExport: "authenticated-sha256-export",
           headers: [
             "CSP",
             "HSTS",
             "X-Frame-Options",
             "X-Content-Type-Options",
             "Referrer-Policy",
+            "X-Request-Id",
           ],
         },
       });
@@ -1658,6 +1726,96 @@ Rules: 1) Inspect image FACS cues FIRST (Duchenne AU6+AU12=Happy vs masked smile
     }
   );
 
+  // Full per-user portable JSON backup export with SHA-256 integrity header
+  app.get(
+    "/api/db/export",
+    requireMemberOrAdmin,
+    exportRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const uid = req.user!.uid;
+      try {
+        const [
+          profile,
+          dailyUpdates,
+          moodEntries,
+          journalEntries,
+          cbtReframes,
+          rewardEvents,
+          ocularScans,
+          ocularCalibrations,
+          voiceSessions,
+        ] = await Promise.all([
+          mongoStore.getUserProfile ? mongoStore.getUserProfile(uid) : null,
+          mongoStore.listDailyUpdates(uid),
+          mongoStore.listMoodEntries(uid),
+          mongoStore.listJournalEntries(uid),
+          mongoStore.listCbtReframes(uid),
+          mongoStore.listRewardEvents(uid),
+          mongoStore.listOcularScans(uid, 100),
+          mongoStore.listOcularCalibrations(uid),
+          mongoStore.listVoiceSessions ? mongoStore.listVoiceSessions(uid) : [],
+        ]);
+
+        const bundle = {
+          schemaVersion: "moodverse-backup-v1",
+          exportedAt: new Date().toISOString(),
+          userId: uid,
+          data: {
+            profile,
+            dailyUpdates,
+            moodEntries,
+            journalEntries,
+            cbtReframes,
+            rewardEvents,
+            ocularScans,
+            ocularCalibrations,
+            voiceSessions,
+          },
+        };
+        const jsonPayload = JSON.stringify(bundle, null, 2);
+        const checksum = crypto
+          .createHash("sha256")
+          .update(jsonPayload, "utf8")
+          .digest("hex");
+        const dateLabel = new Date().toISOString().slice(0, 10);
+
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="moodverse-backup-${dateLabel}.json"`
+        );
+        res.setHeader("X-Backup-Checksum", checksum);
+        return res.status(200).send(jsonPayload);
+      } catch (err) {
+        return handleMongoRouteError(err, res);
+      }
+    }
+  );
+
+  // Explicit JSON 404 for unknown /api/* endpoints
+  app.use("/api/*", (_req, res) => {
+    return res.status(404).json({ error: "API endpoint not found." });
+  });
+
+  // Final sanitized error handler (never exposes stack traces in responses)
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      console.error(
+        "[Unhandled API Error]",
+        err instanceof Error ? err.message : String(err)
+      );
+      if (res.headersSent) return;
+      return res
+        .status(500)
+        .json({ error: "An unexpected server error occurred." });
+    }
+  );
+
   // Optional SSR HTML renderer when an HTML template is provided (used by prod/tests)
   if (options.ssrHtmlTemplate) {
     const htmlTemplate = options.ssrHtmlTemplate;
@@ -1681,8 +1839,14 @@ Rules: 1) Inspect image FACS cues FIRST (Duchenne AU6+AU12=Happy vs masked smile
     });
   }
 
-  return { app, wsTicketStore, tokenVerifier, getGeminiClient };
+  const markShuttingDown = () => {
+    shuttingDown = true;
+  };
+
+  return { app, wsTicketStore, tokenVerifier, getGeminiClient, markShuttingDown };
 }
+
+const MAX_WS_PER_USER = 4;
 
 export function attachLiveVoiceServer(
   server: http.Server,
@@ -1693,6 +1857,8 @@ export function attachLiveVoiceServer(
     noServer: true,
     maxPayload: 256 * 1024,
   });
+  const activePerUser = new Map<string, number>();
+  const socketToUid = new WeakMap<WebSocket, string>();
 
   server.on("upgrade", (request, socket, head) => {
     const reqUrl = new URL(
@@ -1713,12 +1879,30 @@ export function attachLiveVoiceServer(
       return;
     }
 
+    const currentActive = activePerUser.get(authedUser.uid) ?? 0;
+    if (currentActive >= MAX_WS_PER_USER) {
+      socket.write(
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nToo many active voice connections for this account."
+      );
+      socket.destroy();
+      return;
+    }
+
     wss.handleUpgrade(request, socket, head, (ws) => {
+      activePerUser.set(authedUser.uid, currentActive + 1);
+      socketToUid.set(ws, authedUser.uid);
       wss.emit("connection", ws, request);
     });
   });
 
   wss.on("connection", async (clientWs: WebSocket, req) => {
+    const ownerUid = socketToUid.get(clientWs);
+    const releaseSlot = () => {
+      if (!ownerUid) return;
+      const cur = activePerUser.get(ownerUid) ?? 0;
+      if (cur <= 1) activePerUser.delete(ownerUid);
+      else activePerUser.set(ownerUid, cur - 1);
+    };
     const reqUrl = new URL(
       req.url || "/api/live-voice",
       `http://${req.headers.host || "localhost"}`
@@ -1796,6 +1980,7 @@ export function attachLiveVoiceServer(
     const cleanup = () => {
       if (isClosing) return;
       isClosing = true;
+      releaseSlot();
       if (keepAliveTimer) {
         clearInterval(keepAliveTimer);
         keepAliveTimer = null;

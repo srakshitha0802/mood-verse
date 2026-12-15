@@ -14,7 +14,9 @@
     "lint:rules": "eslint firestore.rules",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "verify:launch": "tsx scripts/verify-launch.ts"
+    "verify:launch": "tsx scripts/verify-launch.ts",
+    "backup:db": "tsx scripts/backup-mongodb.ts",
+    "restore:db": "tsx scripts/restore-mongodb.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

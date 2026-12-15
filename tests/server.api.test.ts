@@ -23,6 +23,7 @@ const ADMIN_USER: AuthenticatedUser = {
 };
 
 function createTestHarness(options?: {
+  globalRateLimit?: { windowMs: number; maxRequests: number };
   aiRateLimit?: { windowMs: number; maxRequests: number };
   mongoStore?: MongoStoreAdapter;
 }) {
@@ -111,6 +112,7 @@ function createTestHarness(options?: {
     },
     isProduction: true,
     strictFrameOptions: true,
+    globalRateLimit: options?.globalRateLimit,
     aiRateLimit: options?.aiRateLimit ?? { windowMs: 60_000, maxRequests: 30 },
     mongoStore: options?.mongoStore,
   });
@@ -688,5 +690,60 @@ describe("Moodverse Backend Security, RBAC, CORS, Rate Limiting & SEO", () => {
       .send({ wellnessGoal: "Daily breathwork", reminderEnabled: true, reminderTime: "09:30" });
     expect(profilePut.status).toBe(200);
     expect(profilePut.body.profile.wellnessGoal).toBe("Daily breathwork");
+
+    const exportRes = await request(app)
+      .get("/api/db/export")
+      .set("Authorization", "Bearer valid-member-token");
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.headers["x-backup-checksum"]).toMatch(/^[a-f0-9]{64}$/);
+    expect(exportRes.headers["content-disposition"]).toContain("attachment;");
+    const exported = JSON.parse(exportRes.text);
+    expect(exported.schemaVersion).toBe("moodverse-backup-v1");
+    expect(exported.userId).toBe(MEMBER_USER.uid);
+    expect(exported.data.voiceSessions).toHaveLength(1);
+    expect(exported.data.profile.wellnessGoal).toBe("Daily breathwork");
+
+    const readyRes = await request(app).get("/api/health/ready");
+    expect(readyRes.status).toBe(200);
+    expect(readyRes.body.ready).toBe(true);
+    expect(readyRes.body.checks.mongodb).toBe("connected");
+  });
+
+  it("enforces global baseline rate limits, query NoSQL injection guards, JSON 404s, and load-balancer draining", async () => {
+    const { app, markShuttingDown } = createTestHarness({
+      globalRateLimit: { windowMs: 60_000, maxRequests: 5 },
+    });
+
+    // Query parameter NoSQL injection blocked before reaching route handler
+    const queryAttack = await request(app).get("/api/db/mood-entries?filter[$ne]=1");
+    expect(queryAttack.status).toBe(400);
+    expect(queryAttack.headers["x-request-id"]).toBeTruthy();
+
+    // Unknown /api/* routes return JSON 404 (not HTML)
+    const unknownApi = await request(app).get("/api/not-a-real-endpoint");
+    expect(unknownApi.status).toBe(404);
+    expect(unknownApi.body.error).toBe("API endpoint not found.");
+
+    // Exhaust remaining global rate-limit budget cleanly (2 requests already counted above)
+    const r3 = await request(app).get("/api/health");
+    const r4 = await request(app).get("/api/health");
+    const r5 = await request(app).get("/api/health");
+    expect(r3.status).toBe(200);
+    expect(r4.status).toBe(200);
+    expect(r5.status).toBe(200);
+    expect(r5.headers["ratelimit-limit"]).toBe("5");
+
+    const blocked = await request(app).get("/api/health");
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers["retry-after"]).toBeTruthy();
+
+    // Graceful shutdown marks health & readiness probes 503 for ALB draining
+    const { app: drainApp, markShuttingDown: triggerDrain } = createTestHarness();
+    expect((await request(drainApp).get("/api/health")).status).toBe(200);
+    triggerDrain();
+    const drainingHealth = await request(drainApp).get("/api/health");
+    expect(drainingHealth.status).toBe(503);
+    expect(drainingHealth.body.status).toBe("draining");
+    expect(markShuttingDown).toBeTypeOf("function");
   });
 });

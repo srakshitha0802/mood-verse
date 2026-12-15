@@ -38,8 +38,12 @@ function isHtmlPageRequest(req: express.Request): boolean {
 }
 
 async function startServer() {
-  const { app, wsTicketStore, getGeminiClient } = createApp();
+  const { app, wsTicketStore, getGeminiClient, markShuttingDown } = createApp();
   const server = http.createServer(app);
+  // Keep-alive longer than AWS ALB (60s) and Nginx (65s) idle timeouts to prevent intermittent 502s
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 35_000;
   const wss = attachLiveVoiceServer(server, wsTicketStore, getGeminiClient);
 
   // Vite middleware in development, static dist + SSR SEO HTML in production
@@ -128,9 +132,10 @@ async function startServer() {
   });
 
   const gracefulShutdown = () => {
+    markShuttingDown();
     wss.clients.forEach((client) => {
       try {
-        client.close();
+        client.close(1001, "Server restarting gracefully");
       } catch {
         // ignore
       }
@@ -139,8 +144,8 @@ async function startServer() {
     server.close(() => {
       process.exit(0);
     });
-    server.closeAllConnections?.();
-    setTimeout(() => process.exit(0), 2500).unref();
+    server.closeIdleConnections?.();
+    setTimeout(() => process.exit(0), 5000).unref();
   };
 
   process.on("SIGTERM", gracefulShutdown);

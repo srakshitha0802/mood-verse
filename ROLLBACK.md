@@ -90,6 +90,17 @@ curl -s https://<YOUR_DOMAIN>/robots.txt
 curl -s https://<YOUR_DOMAIN>/sitemap.xml | head -n 12
 ```
 
-### Step 6: Incident Post-Mortem
-1. Capture server error logs and failed revision metadata before deleting any failed revision.
+### Step 6: MongoDB Automated Backup & Restore
+- Create a verified local gzip + SHA-256 snapshot (and optionally upload to S3 with AES-256 encryption if `BACKUP_S3_BUCKET` is set):
+  ```bash
+  npm run backup:db
+  ```
+- Restore an archive cleanly with checksum verification:
+  ```bash
+  npm run restore:db -- backups/moodverse-mongo-<TIMESTAMP>.json.gz
+  ```
+- Signed-in users can also download a SHA-256-verified JSON export of their complete personal dataset via `GET /api/db/export`.
+
+### Step 7: Incident Post-Mortem
+1. Capture server error logs (`X-Request-Id` correlation headers) and failed revision metadata before deleting any failed revision.
 2. Add a regression test in `tests/` or `e2e/` reproducing the failure before attempting a forward fix.

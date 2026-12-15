@@ -1,6 +1,21 @@
+import crypto from "crypto";
 import type { Request, Response, NextFunction, RequestHandler } from "express";
 import type { AuthenticatedRequest } from "./auth.ts";
 import { containsUnsafeObjectKeys } from "./validation.ts";
+
+/**
+ * Attaches a safe X-Request-Id header on every HTTP response so load balancer,
+ * Nginx, and backend logs correlate cleanly across hops.
+ */
+export const requestCorrelationMiddleware: RequestHandler = (req, res, next) => {
+  const rawIncoming = (req.headers["x-request-id"] as string | undefined)?.trim();
+  const requestId =
+    rawIncoming && /^[a-zA-Z0-9._-]{8,64}$/.test(rawIncoming)
+      ? rawIncoming
+      : crypto.randomUUID();
+  res.setHeader("X-Request-Id", requestId);
+  next();
+};
 
 export interface CorsConfig {
   allowedOrigins?: string[];
@@ -247,10 +262,13 @@ export function createSecurityHeadersMiddleware(options?: {
 }
 
 /**
- * Rejects JSON payloads containing prototype-pollution or NoSQL operator keys.
+ * Rejects JSON payloads and query params containing prototype-pollution or NoSQL operator keys.
  */
 export const blockUnsafePayloadKeys: RequestHandler = (req, res, next) => {
-  if (req.body && containsUnsafeObjectKeys(req.body)) {
+  if (
+    (req.body && containsUnsafeObjectKeys(req.body)) ||
+    (req.query && containsUnsafeObjectKeys(req.query))
+  ) {
     return res.status(400).json({
       error: "Request payload contains disallowed property names.",
     });
@@ -262,19 +280,27 @@ export interface RateLimiterOptions {
   windowMs: number;
   maxRequests: number;
   keyPrefix: string;
+  keyFn?: (req: AuthenticatedRequest) => string;
 }
+
+const MAX_RATE_BUCKETS = 10_000;
 
 /**
  * Sliding-window rate limiter keyed by authenticated UID (when present) + client IP.
- * Emits standard X-RateLimit-* and Retry-After headers.
+ * Caps total tracked buckets cleanly to protect memory under distributed floods
+ * and emits standard RateLimit-* / X-RateLimit-* and Retry-After headers.
  */
 export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
-  const { windowMs, maxRequests, keyPrefix } = options;
+  const { windowMs, maxRequests, keyPrefix, keyFn } = options;
   const buckets = new Map<string, number[]>();
 
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     const ip = req.ip || req.socket.remoteAddress || "unknown";
-    const principal = req.user?.uid ? `uid:${req.user.uid}` : `ip:${ip}`;
+    const principal = keyFn
+      ? keyFn(req)
+      : req.user?.uid
+        ? `uid:${req.user.uid}`
+        : `ip:${ip}`;
     const key = `${keyPrefix}:${principal}`;
     const now = Date.now();
 
@@ -282,17 +308,20 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
     const resetEpochSec = Math.ceil(
       ((recent[0] ?? now) + windowMs) / 1000
     );
+    const remainingSec = Math.max(
+      1,
+      Math.ceil(((recent[0] ?? now) + windowMs - now) / 1000)
+    );
 
     res.setHeader("X-RateLimit-Limit", String(maxRequests));
     res.setHeader("X-RateLimit-Reset", String(resetEpochSec));
+    res.setHeader("RateLimit-Limit", String(maxRequests));
+    res.setHeader("RateLimit-Reset", String(remainingSec));
 
     if (recent.length >= maxRequests) {
-      const retryAfterSec = Math.max(
-        1,
-        Math.ceil(((recent[0] ?? now) + windowMs - now) / 1000)
-      );
       res.setHeader("X-RateLimit-Remaining", "0");
-      res.setHeader("Retry-After", String(retryAfterSec));
+      res.setHeader("RateLimit-Remaining", "0");
+      res.setHeader("Retry-After", String(remainingSec));
       return res.status(429).json({
         error:
           "You're sending requests quickly. Please pause for a few seconds and try again.",
@@ -300,17 +329,24 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
     }
 
     recent.push(now);
+    // Refresh insertion order for FIFO/LRU-style eviction
+    buckets.delete(key);
     buckets.set(key, recent);
-    res.setHeader(
-      "X-RateLimit-Remaining",
-      String(Math.max(0, maxRequests - recent.length))
-    );
+
+    const remainingCount = String(Math.max(0, maxRequests - recent.length));
+    res.setHeader("X-RateLimit-Remaining", remainingCount);
+    res.setHeader("RateLimit-Remaining", remainingCount);
 
     if (buckets.size > 2000) {
       for (const [bucketKey, stamps] of buckets.entries()) {
         if (stamps.every((t) => now - t >= windowMs)) {
           buckets.delete(bucketKey);
         }
+      }
+      while (buckets.size > MAX_RATE_BUCKETS) {
+        const oldestKey = buckets.keys().next().value;
+        if (!oldestKey) break;
+        buckets.delete(oldestKey);
       }
     }
 

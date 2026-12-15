@@ -112,19 +112,23 @@ export function containsUnsafeObjectKeys(
   value: unknown,
   depth = 0
 ): boolean {
-  if (depth > 12 || value === null || typeof value !== "object") {
+  if (value === null || typeof value !== "object") {
     return false;
+  }
+  if (depth > 16) {
+    return true;
   }
   if (Array.isArray(value)) {
     return value.some((item) => containsUnsafeObjectKeys(item, depth + 1));
   }
   const obj = value as Record<string, unknown>;
-  for (const key of Object.keys(obj)) {
+  for (const key of Object.getOwnPropertyNames(obj)) {
     if (
       key === "__proto__" ||
       key === "constructor" ||
       key === "prototype" ||
-      key.startsWith("$")
+      key.startsWith("$") ||
+      key.includes("\0")
     ) {
       return true;
     }
